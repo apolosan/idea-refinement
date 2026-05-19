@@ -21,6 +21,7 @@ import { run as runValidatorCheckConcurrencyTests } from "./lib/validator-check-
 import { run as runTempDirPermissionsTests } from "./lib/temp-dir-permissions.test.ts";
 import { run as runWorkflowTests } from "./lib/workflow.test.ts";
 import { run as runWorkflowRuntimeControlTests } from "./lib/workflow-runtime-control.test.ts";
+import { run as runThinkingLevelTests } from "./lib/thinking-level.test.ts";
 
 async function run(): Promise<void> {
 	const suites = [
@@ -47,6 +48,7 @@ async function run(): Promise<void> {
 		{ name: "temp-dir-permissions", run: runTempDirPermissionsTests },
 		{ name: "workflow", run: runWorkflowTests },
 		{ name: "workflow-runtime-control", run: runWorkflowRuntimeControlTests },
+		{ name: "thinking-level", run: runThinkingLevelTests },
 	];
 
 	let passed = 0;

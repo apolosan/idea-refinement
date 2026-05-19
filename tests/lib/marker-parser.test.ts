@@ -118,6 +118,39 @@ Synonym end marker test with sufficient content length.
 	assert.ok(endOfFileSynonym["DIRECTIVE.md"].includes("Synonym end"));
 	console.log("✓ extractMarkedSections accepts END OF FILE closing synonym");
 
+	const splitLineBegins = extractMarkedSections(
+		`<<<BEGIN FILE:
+FEEDBACK.md
+# Loop 2/15 Evaluation — Cronograma Flexível
+
+## Executive Summary
+
+RESPONSE.md correctly selects Alternative A and documents evidence with enough depth for validation.
+Process Rigor score: 55/100
+Material Result score: 30/100
+Overall score: 40/100
+<<<END FILE: FEEDBACK.md>>>
+<<<BEGIN FILE:
+LEARNING.md
+# Learning
+
+[HYP] Execution beats planning when uncertainty is high.
+<<<END FILE: LEARNING.md>>>
+<<<BEGIN FILE:
+BACKLOG.md
+# Backlog
+
+|ID|P|S|D|
+|---|---|---|---|
+|B01|P0|pend|Run E1 call-site inventory|
+<<<END FILE: BACKLOG.md>>>` ,
+		["FEEDBACK.md", "LEARNING.md", "BACKLOG.md"],
+	);
+	assert.ok(splitLineBegins["FEEDBACK.md"].includes("Executive Summary"));
+	assert.ok(splitLineBegins["LEARNING.md"].includes("[HYP]"));
+	assert.ok(splitLineBegins["BACKLOG.md"].includes("B01"));
+	console.log("✓ extractMarkedSections canonicalizes BEGIN labels split across lines");
+
 	// Recovery mode: no END markers are rejected by default, then accepted only when explicitly requested.
 	const beginOnlyPayload = `<<<BEGIN FILE: DIRECTIVE.md>>>
 Directive body with enough non-whitespace characters here.

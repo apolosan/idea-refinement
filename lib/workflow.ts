@@ -47,6 +47,14 @@ import { stageDisplayName, buildStageStatusMessage } from "./ui-monitor.ts";
 import { determineDirectivePolicy, extractOverallScore } from "./validation.ts";
 import { assertValidLoopCount } from "./workflow-limits.ts";
 import { validateChecklistArtifact, validateReportArtifact } from "./final-artifact-validator.ts";
+import {
+	createThinkingLevelControl,
+	getEffectiveThinkingLevel,
+	isReasoningFieldError,
+	markProviderRejectsReasoning,
+	THINKING_OFF,
+	type ThinkingLevelControl,
+} from "./thinking-level.ts";
 
 export interface WorkflowRunInput {
 	cwd: string;
@@ -107,17 +115,6 @@ function isRetryableEvaluateValidationError(error: unknown): error is Error {
 	const message = error.message;
 	return /Missing marked section|insufficient content/.test(message)
 		|| /Missing or invalid Overall score in FEEDBACK\.md/.test(message);
-}
-
-/**
- * Detects provider errors caused by unsupported `reasoning` field in messages.
- * Some providers reject the `reasoning` field that pi includes when
- * thinking/reasoning mode is active, returning a 400 error.
- */
-function isReasoningFieldError(error: unknown): error is Error {
-	if (!(error instanceof Error)) return false;
-	return /Extra inputs are not permitted.*reasoning/i.test(error.message)
-		|| /messages\[\d+\]\.reasoning/i.test(error.message);
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
@@ -338,7 +335,7 @@ async function runManagedStage(options: {
 	cwd: string;
 	protectedRoots: string[];
 	modelPattern?: string;
-	thinkingLevel?: string;
+	thinkingLevelControl: ThinkingLevelControl;
 	record: StageRecord;
 	stageName: StageName;
 	loopNumber?: number;
@@ -366,7 +363,7 @@ async function runManagedStage(options: {
 		cwd,
 		protectedRoots,
 		modelPattern,
-		thinkingLevel,
+		thinkingLevelControl,
 		record,
 		stageName,
 		loopNumber,
@@ -406,10 +403,11 @@ async function runManagedStage(options: {
 	try {
 		const logPath = path.resolve(cwd, record.logPath);
 		const stderrPath = path.resolve(cwd, record.stderrPath);
+		const effectiveThinkingLevel = getEffectiveThinkingLevel(thinkingLevelControl);
 		const stageOptions = {
 			cwd,
 			model: modelPattern,
-			thinkingLevel,
+			thinkingLevel: effectiveThinkingLevel,
 			systemPrompt,
 			userPrompt,
 			userPromptTransport,
@@ -447,14 +445,16 @@ async function runManagedStage(options: {
 			},
 		};
 
-		// F1 fix: Auto-retry without thinking level when provider rejects the reasoning field.
+		// F1 fix: Auto-retry with --thinking off when provider rejects the reasoning field.
+		// Omitting --thinking is not enough: pi falls back to the user's saved thinking level.
 		let result: StageExecutionResult;
 		try {
 			result = await runPiStage(stageOptions);
 		} catch (stageError) {
-			if (isReasoningFieldError(stageError) && thinkingLevel) {
-				onStatus?.(`⚠ Provider does not support thinking mode — retrying without it...`);
-				result = await runPiStage({ ...stageOptions, thinkingLevel: undefined });
+			if (isReasoningFieldError(stageError) && effectiveThinkingLevel !== THINKING_OFF) {
+				markProviderRejectsReasoning(thinkingLevelControl);
+				onStatus?.(`⚠ Provider does not support thinking mode — retrying with --thinking off...`);
+				result = await runPiStage({ ...stageOptions, thinkingLevel: THINKING_OFF });
 			} else {
 				throw stageError;
 			}
@@ -502,7 +502,7 @@ async function runBootstrapStage(options: {
 	workspace: Awaited<ReturnType<typeof prepareCallWorkspace>>;
 	loops: number;
 	modelPattern?: string;
-	thinkingLevel?: string;
+	thinkingLevelControl: ThinkingLevelControl;
 	manifest: WorkflowManifest;
 	relativeCallDir: string;
 	onStatus?: (message: string | undefined) => void;
@@ -513,7 +513,7 @@ async function runBootstrapStage(options: {
 	policy: DirectivePolicy;
 	promptContext?: string;
 }): Promise<Record<string, string>> {
-	const { cwd, workspace, loops, modelPattern, thinkingLevel, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, randomNumber, policy, promptContext } = options;
+	const { cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, randomNumber, policy, promptContext } = options;
 
 	const BOOTSTRAP_MAX_RETRIES = 3;
 	const BOOTSTRAP_REQUIRED_FILES = ["DIRECTIVE.md", "LEARNING.md", "CRITERIA.md", "DIAGNOSIS.md", "METRICS.md", "BACKLOG.md"];
@@ -529,7 +529,7 @@ async function runBootstrapStage(options: {
 				cwd,
 				protectedRoots: [workspace.callDir],
 				modelPattern,
-				thinkingLevel,
+				thinkingLevelControl,
 				record: manifest.bootstrap,
 				stageName: "bootstrap",
 				requestedLoops: loops,
@@ -616,7 +616,7 @@ async function runLoop(options: {
 	loopNumber: number;
 	loops: number;
 	modelPattern?: string;
-	thinkingLevel?: string;
+	thinkingLevelControl: ThinkingLevelControl;
 	manifest: WorkflowManifest;
 	relativeCallDir: string;
 	onStatus?: (message: string | undefined) => void;
@@ -625,7 +625,7 @@ async function runLoop(options: {
 	invocation?: { command: string; args?: string[] };
 	promptContext?: string;
 }): Promise<{ score?: number }> {
-	const { cwd, workspace, loopNumber, loops, modelPattern, thinkingLevel, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;
+	const { cwd, workspace, loopNumber, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;
 	runtimeControl?.ensureNotStopped();
 
 	const loopRandomNumber = generateRandomNumber();
@@ -652,7 +652,7 @@ async function runLoop(options: {
 		cwd,
 		protectedRoots: [workspace.callDir],
 		modelPattern,
-		thinkingLevel,
+		thinkingLevelControl,
 		record: loopEntry.stages.develop,
 		stageName: "develop",
 		loopNumber,
@@ -729,6 +729,15 @@ async function runLoop(options: {
 	let evaluateLearningResult: StageExecutionResult | undefined;
 	let evalLearnSections: Record<string, string> | undefined;
 	let lastEvaluateParseError: Error | undefined;
+	const baseEvaluatePrompt = [
+		buildEvaluateLearningUserPrompt({
+			cwd,
+			workspace,
+			loopNumber,
+			requestedLoops: loops,
+		}),
+		promptContext,
+	].filter(Boolean).join("\n\n");
 
 	for (let attempt = 1; attempt <= EVALUATE_MAX_RETRIES; attempt += 1) {
 		try {
@@ -736,7 +745,7 @@ async function runLoop(options: {
 				cwd,
 				protectedRoots: [workspace.callDir],
 				modelPattern,
-				thinkingLevel,
+				thinkingLevelControl,
 				record: loopEntry.stages.evaluate,
 				stageName: "evaluate",
 				loopNumber,
@@ -744,15 +753,9 @@ async function runLoop(options: {
 				completedLoops: manifest.completedLoops,
 				relativeCallDir,
 				systemPrompt: EVALUATE_LEARNING_SYSTEM_PROMPT,
-				userPrompt: [
-					buildEvaluateLearningUserPrompt({
-						cwd,
-						workspace,
-						loopNumber,
-						requestedLoops: loops,
-					}),
-					promptContext,
-				].filter(Boolean).join("\n\n"),
+				userPrompt: attempt === 1
+					? baseEvaluatePrompt
+					: `${baseEvaluatePrompt}\n\n${buildEvaluateOutputReinforcement(lastEvaluateParseError!.message)}`,
 				manifest,
 				manifestPath: workspace.rootFiles.manifest,
 				onStatus,
@@ -805,6 +808,10 @@ async function runLoop(options: {
 				console.error(`[idea-refinement] Failed to save raw evaluate attempt ${attempt}:`, rawWriteError);
 			}
 			onStatus?.(`⚠ Loop ${loopNumber}/${loops}: evaluate output parse failed on attempt ${attempt}/${EVALUATE_MAX_RETRIES}: ${lastEvaluateParseError.message}`);
+			if (attempt < EVALUATE_MAX_RETRIES) {
+				markStagePending(loopEntry.stages.evaluate);
+				await saveManifest(workspace.rootFiles.manifest, manifest);
+			}
 			if (attempt === EVALUATE_MAX_RETRIES) {
 				throw new Error(
 					`Failed to extract evaluate/learning sections after ${EVALUATE_MAX_RETRIES} attempts; last raw text at ${rawPath}. Cause: ${lastEvaluateParseError.message}`,
@@ -868,12 +875,23 @@ function buildMissingHeadingReinforcement(errorMessage: string): string {
 		"Do NOT skip or rename any heading from the mandatory structure.",
 	].join("\n");
 }
+
+function buildEvaluateOutputReinforcement(errorMessage: string): string {
+	return [
+		"CRITICAL: Your previous response was rejected by the workflow parser.",
+		errorMessage,
+		"Return FEEDBACK.md, LEARNING.md, and BACKLOG.md using the required markers.",
+		"Each BEGIN marker must be a single line, e.g. <<<BEGIN FILE: FEEDBACK.md>>> — never put the filename on the line after <<<BEGIN FILE:",
+		"Each END marker must be <<<END FILE: <same bare filename>>>.",
+		"Include a plain-text line exactly matching Overall score: NN/100 (integer 1-100, not wrapped in bold/backticks).",
+	].join("\n");
+}
 async function runFinalStages(options: {
 	cwd: string;
 	workspace: Awaited<ReturnType<typeof prepareCallWorkspace>>;
 	loops: number;
 	modelPattern?: string;
-	thinkingLevel?: string;
+	thinkingLevelControl: ThinkingLevelControl;
 	manifest: WorkflowManifest;
 	relativeCallDir: string;
 	onStatus?: (message: string | undefined) => void;
@@ -882,7 +900,7 @@ async function runFinalStages(options: {
 	invocation?: { command: string; args?: string[] };
 	promptContext?: string;
 }): Promise<void> {
-	const { cwd, workspace, loops, modelPattern, thinkingLevel, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;
+	const { cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;
 	runtimeControl?.ensureNotStopped();
 
 	const manifestPath = workspace.rootFiles.manifest;
@@ -900,7 +918,7 @@ async function runFinalStages(options: {
 				cwd,
 				protectedRoots: [workspace.callDir],
 				modelPattern,
-				thinkingLevel,
+				thinkingLevelControl,
 				record: manifest.report,
 				stageName: "report",
 				requestedLoops: loops,
@@ -961,7 +979,7 @@ async function runFinalStages(options: {
 				cwd,
 				protectedRoots: [workspace.callDir],
 				modelPattern,
-				thinkingLevel,
+				thinkingLevelControl,
 				record: manifest.checklist,
 				stageName: "checklist",
 				requestedLoops: loops,
@@ -1162,6 +1180,7 @@ export async function runIdeaRefinementResumeWorkflow(input: WorkflowResumeInput
 	});
 
 	let latestScore = analysis.lastConsistentScore;
+	const thinkingLevelControl = createThinkingLevelControl(thinkingLevel);
 	try {
 		if (!analysis.canSkipBootstrap) {
 			const initialRandomNumber = generateRandomNumber();
@@ -1170,7 +1189,7 @@ export async function runIdeaRefinementResumeWorkflow(input: WorkflowResumeInput
 			manifest.directivePolicy = directivePolicy;
 			await saveManifest(workspace.rootFiles.manifest, manifest);
 			await runBootstrapStage({
-				cwd, workspace, loops: finalLoopCount, modelPattern, thinkingLevel, manifest, relativeCallDir,
+				cwd, workspace, loops: finalLoopCount, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
 				onStatus, onEvent, runtimeControl, invocation,
 				randomNumber: initialRandomNumber, policy: directivePolicy, promptContext,
 			});
@@ -1178,14 +1197,14 @@ export async function runIdeaRefinementResumeWorkflow(input: WorkflowResumeInput
 
 		for (let loopNumber = analysis.recommendedStartLoop; loopNumber <= finalLoopCount; loopNumber += 1) {
 			const { score } = await runLoop({
-				cwd, workspace, loopNumber, loops: finalLoopCount, modelPattern, thinkingLevel, manifest, relativeCallDir,
+				cwd, workspace, loopNumber, loops: finalLoopCount, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
 				onStatus, onEvent, runtimeControl, invocation, promptContext,
 			});
 			if (typeof score === "number") latestScore = score;
 		}
 
 		await runFinalStages({
-			cwd, workspace, loops: finalLoopCount, modelPattern, thinkingLevel, manifest, relativeCallDir,
+			cwd, workspace, loops: finalLoopCount, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
 			onStatus, onEvent, runtimeControl, invocation, promptContext,
 		});
 
@@ -1255,6 +1274,7 @@ export async function runIdeaRefinementWorkflow(input: WorkflowRunInput): Promis
 	});
 
 	let latestScore: number | undefined;
+	const thinkingLevelControl = createThinkingLevelControl(thinkingLevel);
 
 	try {
 		const initialRandomNumber = generateRandomNumber();
@@ -1264,21 +1284,21 @@ export async function runIdeaRefinementWorkflow(input: WorkflowRunInput): Promis
 		await saveManifest(workspace.rootFiles.manifest, manifest);
 
 		await runBootstrapStage({
-			cwd, workspace, loops, modelPattern, thinkingLevel, manifest, relativeCallDir,
+			cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
 			onStatus, onEvent, runtimeControl, invocation,
 			randomNumber: initialRandomNumber, policy: directivePolicy,
 		});
 
 		for (let loopNumber = 1; loopNumber <= loops; loopNumber += 1) {
 			const { score } = await runLoop({
-				cwd, workspace, loopNumber, loops, modelPattern, thinkingLevel, manifest, relativeCallDir,
+				cwd, workspace, loopNumber, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
 				onStatus, onEvent, runtimeControl, invocation,
 			});
 			if (typeof score === "number") latestScore = score;
 		}
 
 		await runFinalStages({
-			cwd, workspace, loops, modelPattern, thinkingLevel, manifest, relativeCallDir,
+			cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
 			onStatus, onEvent, runtimeControl, invocation,
 		});
 

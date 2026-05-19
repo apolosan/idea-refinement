@@ -16,7 +16,7 @@ Release **1.11.0** focuses on automatic error recovery and self-healing workflow
 
 Highlights:
 
-- **Provider reasoning field auto-recovery**: `runManagedStage()` detects when an LLM provider rejects the `reasoning` field in messages (common with `opencode-go` and similar providers) and automatically retries the stage without the thinking level. No user intervention required.
+- **Provider reasoning field auto-recovery**: `runManagedStage()` detects when an LLM provider rejects the `reasoning` field in messages (common with `opencode-go` and similar providers), retries the stage with `--thinking off`, and keeps thinking disabled for the rest of the run. No user intervention required.
 - **Final-stage heading validation retry**: `runFinalStages()` retries report and checklist generation up to 3 times when required headings are missing. On each retry, the prompt is reinforced with the explicit list of missing headings to guide the LLM toward compliant output.
 - **Stage reset support**: Added `markStagePending()` to `lib/manifest.ts` for clean stage reset during retry flows.
 

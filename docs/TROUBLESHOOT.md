@@ -12,9 +12,9 @@ Error: 400 Error from provider: Extra inputs are not permitted, field: 'messages
 
 When `--thinking` is passed to the pi subprocess, some LLM providers (e.g., `opencode-go/mimo-v2.5-pro`) return reasoning/thinking content in their responses. When pi reconstructs the conversation history for the next turn, it includes a `reasoning` field on the message object. Providers that do not support this field reject it with a 400 error.
 
-### Fix (v1.10.0)
+### Fix (v1.11.2+)
 
-`runManagedStage()` in `lib/workflow.ts` now automatically detects this specific provider error and retries the stage **without the thinking level**. No user action required — the workflow self-heals.
+`runManagedStage()` in `lib/workflow.ts` automatically detects this provider error and retries the stage with **`--thinking off`** (not merely omitting the flag — pi otherwise reuses the user's saved thinking level and the retry fails again). Once detected, **all later stages in the same run** also use `--thinking off`.
 
 **Detection pattern:**
 ```typescript
@@ -22,7 +22,7 @@ When `--thinking` is passed to the pi subprocess, some LLM providers (e.g., `ope
 /messages\[\d+\]\.reasoning/i
 ```
 
-**Behavior:** When the error is detected and a `thinkingLevel` was set, the stage is retried with `thinkingLevel: undefined`. A status message `⚠ Provider does not support thinking mode — retrying without it...` is displayed.
+**Behavior:** On first detection, the stage is retried with `--thinking off` and a status message `⚠ Provider does not support thinking mode — retrying with --thinking off...` is shown.
 
 ### Workaround (pre-v1.10.0)
 
@@ -32,6 +32,42 @@ If using an older version, set the thinking level to `none` or `off` before runn
 /thinking none
 /idea-refine
 ```
+
+---
+
+## FIXED: `Missing marked section(s)` despite visible BEGIN/END markers (v1.11.2+)
+
+### Symptom
+
+```
+Error: Missing marked section(s) for: FEEDBACK.md, LEARNING.md, BACKLOG.md.
+[Diagnostic: 3 begin marker(s), 3 end marker(s) found in 17318 chars. Snippet near "FEEDBACK.md": <<<BEGIN FILE:
+ FEEDBACK.md
+ # Loop 2/15 Evaluation — ...]
+```
+
+### Root Cause
+
+The evaluate+learning stage requires three machine-delimited blocks (`<<<BEGIN FILE: FEEDBACK.md>>>` … `<<<END FILE: FEEDBACK.md>>>`, etc.). Some models emit **split-line BEGIN headers**:
+
+```
+<<<BEGIN FILE:
+FEEDBACK.md
+# content...
+<<<END FILE: FEEDBACK.md>>>
+```
+
+The diagnostic still counts `<<<BEGIN FILE:` substrings, but the strict parser could not pair them with `<<<END FILE: …>>>` because the BEGIN token never closed on one line.
+
+### Fix (v1.11.2+)
+
+`canonicalizeMarkerDelimiters()` in `lib/marker-parser.ts` now folds split-line BEGIN/END headers into the canonical single-line form before extraction.
+
+The evaluate stage already retries up to 3 times when parsing fails; with v1.11.2 the first attempt should succeed when only the BEGIN line was split.
+
+### Workaround (pre-v1.11.2)
+
+Re-run the loop or resume the failed run. If the model keeps breaking marker lines, lower thinking level or switch model.
 
 ---
 

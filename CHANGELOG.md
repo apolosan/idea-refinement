@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11.2 - 2026-05-19
+
+### Fixed
+- Provider `messages[n].reasoning` validation failures now retry with explicit `--thinking off` instead of omitting the CLI flag. Omitting `--thinking` left pi's saved thinking level active, so the auto-retry in 1.11.0 could fail again on the same 400 error.
+- After the first reasoning-field rejection in a run, all subsequent stages use `--thinking off` via shared `ThinkingLevelControl` state.
+- `extractMarkedSections()` now canonicalizes split-line `<<<BEGIN FILE:` / `<<<END FILE:` headers (filename on the next line), fixing false "Missing marked section(s)" failures when the model broke markers across lines but END markers were valid.
+- Evaluate+learning retries now reinforce the parser error (marker shape and Overall score line) on attempts 2–3, matching report/checklist heading retries.
+
 ## 1.11.1 - 2026-05-15
 
 ### Changed

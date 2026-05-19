@@ -11,13 +11,25 @@ function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Bare filename token inside a marker label (no paths). */
+const MARKER_FILENAME = "[A-Za-z0-9_.-]+";
+
 /**
  * Collapses common LLM marker variants into the strict `<<<BEGIN FILE: name>>>` / `<<<END FILE: name>>>`
  * spelling so extraction and diagnostics are not fooled by spaces around colons,
- * casing drift, or `END OF FILE` phrasing.
+ * casing drift, split-line headers, or `END OF FILE` phrasing.
  */
 function canonicalizeMarkerDelimiters(text: string): string {
 	let s = text;
+	// Label on the line after <<<BEGIN/END FILE: (models often break the header across lines).
+	s = s.replace(
+		new RegExp(`<<<\\s*BEGIN\\s+FILE\\s*:\\s*\\r?\\n\\s*(${MARKER_FILENAME})\\s*(?:>>>)?\\s*\\r?\\n`, "gi"),
+		(_m, label: string) => `<<<BEGIN FILE: ${label.trim()}>>>\n`,
+	);
+	s = s.replace(
+		new RegExp(`<<<\\s*END\\s+FILE\\s*:\\s*\\r?\\n\\s*(${MARKER_FILENAME})\\s*(?:>>>)?\\s*\\r?\\n`, "gi"),
+		(_m, label: string) => `<<<END FILE: ${label.trim()}>>>\n`,
+	);
 	s = s.replace(/<<<\s*BEGIN\s+FILE\s*:\s*(.+?)\s*>>>/gi, (_m, label: string) => `<<<BEGIN FILE: ${String(label).trim()}>>>`);
 	s = s.replace(/<<<\s*END\s+OF\s+FILE\s*:\s*(.+?)\s*>>>/gi, (_m, label: string) => `<<<END FILE: ${String(label).trim()}>>>`);
 	s = s.replace(/<<<\s*END\s+FILE\s*:\s*(.+?)\s*>>>/gi, (_m, label: string) => `<<<END FILE: ${String(label).trim()}>>>`);

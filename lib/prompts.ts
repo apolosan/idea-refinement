@@ -185,6 +185,7 @@ Machine-parseable marker contract (must hold even if the model is small or impre
 - The extension matches by basename, but you must still follow the bare-filename form to avoid ambiguity.
 - Each pair must close with <<<END FILE: <same bare filename>>> on its own logical block.
 - Do not wrap the marker tokens themselves in backticks or HTML; keep <<< and >>> literally ASCII.
+- Each BEGIN/END marker must be exactly one line (<<<BEGIN FILE: FEEDBACK.md>>>). Never put the filename on the line after <<<BEGIN FILE:.
 
 Mandatory output contract:
 <<<BEGIN FILE: FEEDBACK.md>>>

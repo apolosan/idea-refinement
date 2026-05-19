@@ -86,6 +86,57 @@ async function createFakePiScript(dir: string): Promise<{ command: string; args:
 	return { command: process.execPath, args: [scriptPath] };
 }
 
+async function createReasoningRetryFakePi(dir: string): Promise<{ command: string; args: string[] }> {
+	const scriptPath = path.join(dir, "fake-pi-reasoning-retry.mjs");
+	const counterPath = path.join(dir, "reasoning-stage-invocations.txt");
+	await fs.writeFile(counterPath, "0", "utf-8");
+	const counterPathForScript = counterPath.replace(/\\/g, "\\\\");
+	const reasoningError =
+		"400 Error from provider: Extra inputs are not permitted, field: 'messages[6].reasoning', value: 'thinking trace'";
+	const scriptContent = [
+		`import { readFileSync, writeFileSync } from "node:fs";`,
+		`const args = process.argv.slice(2);`,
+		`let thinking = "";`,
+		`for (let i = 0; i < args.length - 1; i++) {`,
+		`  if (args[i] === "--thinking") thinking = args[i + 1];`,
+		`}`,
+		`const counterPath = ${JSON.stringify(counterPathForScript)};`,
+		`const invocations = Number.parseInt(readFileSync(counterPath, "utf-8"), 10) || 0;`,
+		`writeFileSync(counterPath, String(invocations + 1));`,
+		`if (thinking && thinking !== "off") {`,
+		`  process.stdout.write(JSON.stringify({ type: "session" }) + "\\n");`,
+		`  process.stdout.write(JSON.stringify({`,
+		`    type: "message_end",`,
+		`    message: { role: "assistant", content: [], stopReason: "error", errorMessage: ${JSON.stringify(reasoningError)} },`,
+		`  }) + "\\n");`,
+		`  process.exit(1);`,
+		`}`,
+		`let sp = "";`,
+		`for (let i = 0; i < args.length - 1; i++) {`,
+		`  if (args[i] === "--append-system-prompt") { try { sp = readFileSync(args[i + 1], "utf-8"); } catch {} break; }`,
+		`}`,
+		`function tag(n, c) { return "<<<BEGIN FILE: " + n + ">>>\\n" + c + "\\n<<<END FILE: " + n + ">>>"; }`,
+		`let r;`,
+		`if (sp.includes("initial artifacts") || sp.includes("bootstrap artifacts")) {`,
+		`  r = [tag("DIRECTIVE.md","# Dir\\nSelected Policy: OPTIMIZATION\\n## OPT\\nFocus.\\n## CREAT\\nExplore."), tag("LEARNING.md","# Learn\\n[HYP] Entry."), tag("CRITERIA.md","# Crit\\n## V\\nMetrics."), tag("DIAGNOSIS.md","# Diag\\n[FACT] Assessment.\\n## Current vs Proposed\\nCurrent: x. Proposed: y."), tag("METRICS.md","# Met\\n## M1\\n- Baseline: 3/10"), tag("BACKLOG.md","# BL\\n|ID|P|S|D|\\n|---|---|---|---|\\n|B1|P0|pend|Validate|")].join("\\n");`,
+		`} else if (sp.includes("iterative idea development")) {`,
+		`  r = ["# Response","## Loop framing","Loop.","## Focused loop diagnosis","[FACT] Evidence: src/index.ts.","[FACT] More: lib/workflow.ts.","## Operational questions and applied external research","Q?","## Minimum alternatives matrix","|Alt|P|M|B|C|R|","|---|---|---|---|---|---|","|A|X|Y|Z|L|N|","|B|X2|Y2|Z2|M|S|","|C|X3|Y3|Z3|H|Ma|","## Current state vs. proposed state","before: 5/10, after: 7/10","## Experiment protocol","Run.","## Iteration decision","Keep A.","## Explicit discards of this iteration","Discard C.","## Next focuses","Later.","[INFERENCE] Bottleneck.","[RISK] Risk."].join("\\n");`,
+		`} else if (sp.includes("combined evaluation") || sp.includes("evaluation and learning consolidation")) {`,
+		`  const fb = ["# Feedback","## Overall verdict","Solid.","## Evidence supporting the verdict","[FACT] Template.","## Before/after comparability evaluation","Before: x. After: y.","## Epistemic audit","Tags ok.","## Criterion-by-criterion evaluation","Pass.","## Final iteration decision","Keep.","## Objective recommendations for the next iteration","Evidence.","## Scoreboard","Process Rigor score: 72/100","Material Result score: 68/100","Overall score: 70/100"].join("\\n");`,
+		`  r = [tag("FEEDBACK.md", fb), tag("LEARNING.md","# Learn\\n[HYP] Works."), tag("BACKLOG.md","# BL\\n|ID|P|S|D|\\n|---|---|---|---|\\n|B1|P0|done|X|")].join("\\n");`,
+		`} else if (sp.includes("consolidating") || sp.includes("Investigation Report")) {`,
+		`  r = ["# Investigation Report","## Executive summary","Done.","## Context and investigation object","Analyzed.","## Applied methodology","Iterative.","## Main findings (by criterion)","[FACT] Findings.","## Score evolution (consolidated scoreboard)","70/100.","## Firm decisions and active hypotheses","[DECISION] OK.","## Identified risks and mitigations","[RISK] Complex.","## Final recommendations","Proceed.","## Cross-references (artifacts by loop)","All."].join("\\n");`,
+		`} else if (sp.includes("action checklist") || sp.includes("Action Checklist")) {`,
+		`  r = ["# Action Checklist","## Immediate actions (P0)","- Validate","## Short-term actions (P1)","- Implement","## Medium-term actions (P2)","- Monitor","## Long-term actions (P3)","- Scale","## Dependencies between actions","P0->P1.","## Acceptance criteria per action","Measurable."].join("\\n");`,
+		`} else { r = "DEFAULT"; }`,
+		`process.stdout.write(JSON.stringify({ type: "session" }) + "\\n");`,
+		`process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: r }], model: "test", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } }, stopReason: "stop" } }) + "\\n");`,
+		`process.exit(0);`,
+	].join("\n");
+	await fs.writeFile(scriptPath, scriptContent, "utf-8");
+	return { command: process.execPath, args: [scriptPath] };
+}
+
 async function createEvaluateScoreScript(
 	dir: string,
 	attemptModes: Array<"valid" | "missing" | "malformed">,
@@ -892,5 +943,22 @@ export async function run(): Promise<void> {
 		]);
 		assert.equal(new Set([first.callDir, second.callDir]).size, 2);
 		console.log("✓ CHK-02: concurrent resume workflows stay isolated");
+	});
+
+	await withTempDir(async (dir) => {
+		const invocation = await createReasoningRetryFakePi(dir);
+		const result = await runIdeaRefinementWorkflow({
+			cwd: dir,
+			idea: "Reasoning retry integration test idea with enough length",
+			loops: 1,
+			thinkingLevel: "high",
+			onStatus: () => {},
+			onEvent: () => {},
+			invocation,
+		});
+		assert.equal(result.manifest.status, "success");
+		const invocations = Number.parseInt(await fs.readFile(path.join(dir, "reasoning-stage-invocations.txt"), "utf-8"), 10);
+		assert.ok(invocations >= 2, `expected at least one reasoning retry (--thinking off), got ${invocations} subprocess invocations`);
+		console.log("✓ workflow retries stages with --thinking off when provider rejects messages[].reasoning");
 	});
 }
