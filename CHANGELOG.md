@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.0 - 2026-05-23
+
+### Fixed
+- `canonicalizeMarkerDelimiters()` now handles additional malformed marker shapes from reasoning-heavy models: `<<<` on its own line before `BEGIN FILE:` / `END FILE:`, missing closing `>>>` before the newline, and `END OF FILE` variants on split lines.
+- Regression coverage for bracket-on-own-line BEGIN markers and mixed split-line patterns in evaluate+learning output.
+
 ## 1.11.2 - 2026-05-19
 
 ### Fixed

@@ -35,7 +35,7 @@ If using an older version, set the thinking level to `none` or `off` before runn
 
 ---
 
-## FIXED: `Missing marked section(s)` despite visible BEGIN/END markers (v1.11.2+)
+## FIXED: `Missing marked section(s)` despite visible BEGIN/END markers (v1.12.0+)
 
 ### Symptom
 
@@ -59,13 +59,18 @@ FEEDBACK.md
 
 The diagnostic still counts `<<<BEGIN FILE:` substrings, but the strict parser could not pair them with `<<<END FILE: …>>>` because the BEGIN token never closed on one line.
 
-### Fix (v1.11.2+)
+### Fix (v1.12.0+)
 
-`canonicalizeMarkerDelimiters()` in `lib/marker-parser.ts` now folds split-line BEGIN/END headers into the canonical single-line form before extraction.
+`canonicalizeMarkerDelimiters()` in `lib/marker-parser.ts` folds malformed BEGIN/END headers into the canonical single-line form before extraction, including:
 
-The evaluate stage already retries up to 3 times when parsing fails; with v1.11.2 the first attempt should succeed when only the BEGIN line was split.
+- split-line labels (`<<<BEGIN FILE:` then filename on the next line) — since v1.11.2
+- `<<<` on its own line before `BEGIN FILE:` / `END FILE:` — since v1.12.0
+- missing closing `>>>` before the newline — since v1.12.0
+- `END OF FILE` variants on split lines — since v1.12.0
 
-### Workaround (pre-v1.11.2)
+The evaluate stage already retries up to 3 times when parsing fails; with v1.12.0 the first attempt should succeed for these common malformed shapes.
+
+### Workaround (pre-v1.12.0)
 
 Re-run the loop or resume the failed run. If the model keeps breaking marker lines, lower thinking level or switch model.
 
