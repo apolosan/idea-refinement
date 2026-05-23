@@ -151,6 +151,40 @@ BACKLOG.md
 	assert.ok(splitLineBegins["BACKLOG.md"].includes("B01"));
 	console.log("✓ extractMarkedSections canonicalizes BEGIN labels split across lines");
 
+	// Brackets on their own line before BEGIN FILE (common with reasoning-heavy models).
+	const splitBracketBegins = extractMarkedSections(
+		`Now I have all the context. Let me produce the three output files.
+
+<<<
+ BEGIN FILE: FEEDBACK.md
+# FEEDBACK.md — Loop 2/10 Evaluation
+
+## Scores
+
+- Process Rigor score: 72/100
+- Material Result score: 45/100
+- Overall score: 58/100
+<<<END FILE: FEEDBACK.md>>>
+<<<
+ BEGIN FILE: LEARNING.md
+# Learning
+
+[HYP] Execution beats planning when uncertainty is high and evidence is sparse.
+<<<END FILE: LEARNING.md>>>
+<<<BEGIN FILE: BACKLOG.md
+# Backlog
+
+|ID|P|S|D|
+|---|---|---|---|
+|B01|P0|pend|Run E1 call-site inventory|
+<<<END FILE: BACKLOG.md>>>`,
+		["FEEDBACK.md", "LEARNING.md", "BACKLOG.md"],
+	);
+	assert.ok(splitBracketBegins["FEEDBACK.md"].includes("Loop 2/10 Evaluation"));
+	assert.ok(splitBracketBegins["LEARNING.md"].includes("[HYP]"));
+	assert.ok(splitBracketBegins["BACKLOG.md"].includes("B01"));
+	console.log("✓ extractMarkedSections canonicalizes <<< split from BEGIN FILE on the next line");
+
 	// Recovery mode: no END markers are rejected by default, then accepted only when explicitly requested.
 	const beginOnlyPayload = `<<<BEGIN FILE: DIRECTIVE.md>>>
 Directive body with enough non-whitespace characters here.

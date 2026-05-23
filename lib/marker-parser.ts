@@ -30,6 +30,24 @@ function canonicalizeMarkerDelimiters(text: string): string {
 		new RegExp(`<<<\\s*END\\s+FILE\\s*:\\s*\\r?\\n\\s*(${MARKER_FILENAME})\\s*(?:>>>)?\\s*\\r?\\n`, "gi"),
 		(_m, label: string) => `<<<END FILE: ${label.trim()}>>>\n`,
 	);
+	// Brackets on their own line: <<< then BEGIN/END FILE: name on the next line.
+	s = s.replace(
+		new RegExp(`<<<\\s*\\r?\\n\\s*BEGIN\\s+FILE\\s*:\\s*(${MARKER_FILENAME})\\s*(?:>>>)?\\s*\\r?\\n`, "gi"),
+		(_m, label: string) => `<<<BEGIN FILE: ${label.trim()}>>>\n`,
+	);
+	s = s.replace(
+		new RegExp(`<<<\\s*\\r?\\n\\s*END\\s+(?:OF\\s+)?FILE\\s*:\\s*(${MARKER_FILENAME})\\s*(?:>>>)?\\s*\\r?\\n?`, "gi"),
+		(_m, label: string) => `<<<END FILE: ${label.trim()}>>>\n`,
+	);
+	// BEGIN/END line missing the closing >>> before the newline/content.
+	s = s.replace(
+		new RegExp(`<<<\\s*BEGIN\\s+FILE\\s*:\\s*(${MARKER_FILENAME})\\s*(?!>>>)\\s*\\r?\\n`, "gi"),
+		(_m, label: string) => `<<<BEGIN FILE: ${label.trim()}>>>\n`,
+	);
+	s = s.replace(
+		new RegExp(`<<<\\s*END\\s+(?:OF\\s+)?FILE\\s*:\\s*(${MARKER_FILENAME})\\s*(?!>>>)\\s*\\r?\\n`, "gi"),
+		(_m, label: string) => `<<<END FILE: ${label.trim()}>>>\n`,
+	);
 	s = s.replace(/<<<\s*BEGIN\s+FILE\s*:\s*(.+?)\s*>>>/gi, (_m, label: string) => `<<<BEGIN FILE: ${String(label).trim()}>>>`);
 	s = s.replace(/<<<\s*END\s+OF\s+FILE\s*:\s*(.+?)\s*>>>/gi, (_m, label: string) => `<<<END FILE: ${String(label).trim()}>>>`);
 	s = s.replace(/<<<\s*END\s+FILE\s*:\s*(.+?)\s*>>>/gi, (_m, label: string) => `<<<END FILE: ${String(label).trim()}>>>`);
