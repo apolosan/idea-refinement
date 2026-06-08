@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.4 - 2026-06-08
+
+### Fixed
+- Republished package documentation so npm and GitHub render the current 1.12.x README instead of stale 1.11.0 release notes.
+
 ## 1.12.3 - 2026-06-08
 
 ### Fixed

@@ -10,15 +10,15 @@ While it is designed to refine raw ideas into actionable plans, it works just as
 
 A practical note for users: this procedure is intentionally methodical, so it can take a while depending on the number of loops and the complexity of the subject. It is worth approaching it with a bit of patience — the extension is not trying to answer quickly, but to answer better.
 
-## What's New in 1.12.3
+## What's New in 1.12.4
 
-Release **1.12.3** keeps workflow policy selection consistent and hardens recent parser and subprocess recovery behavior.
+Release **1.12.4** republishes the package documentation so npm and GitHub show the current 1.12.x release notes instead of the stale 1.11.0 README.
 
 Highlights:
 
-- **Directive policy consistency**: Loop development prompts now treat per-loop random numbers only as contextual seeds. If `RESPONSE.md` mentions policy, it must use the immutable policy selected in `DIRECTIVE.md` and recorded in the run manifest.
-- **Boundary regression coverage**: Tests now verify that random numbers in the `1-80` range are not labeled as `CREATIVITY/EXPLORATION`, preserving the documented `OPTIMIZATION` / `CREATIVITY` split.
-- **Recent recovery hardening**: The 1.12.x line also includes split-line marker canonicalization and safer subprocess loop handling, reducing false failures in reasoning-heavy or tool-active runs.
+- **Published README correction**: The package README now advertises the current 1.12.x line when rendered from npm.
+- **Directive policy consistency**: Includes the 1.12.3 prompt fix that keeps loop random numbers as contextual seeds, while policy remains tied to `DIRECTIVE.md` and the run manifest.
+- **Recent recovery hardening**: Includes split-line marker canonicalization and safer subprocess loop handling from the 1.12.x line, reducing false failures in reasoning-heavy or tool-active runs.
 
 See `CHANGELOG.md` for full history.
 
