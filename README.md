@@ -10,15 +10,15 @@ While it is designed to refine raw ideas into actionable plans, it works just as
 
 A practical note for users: this procedure is intentionally methodical, so it can take a while depending on the number of loops and the complexity of the subject. It is worth approaching it with a bit of patience — the extension is not trying to answer quickly, but to answer better.
 
-## What's New in 1.11.0
+## What's New in 1.12.3
 
-Release **1.11.0** focuses on automatic error recovery and self-healing workflow behavior.
+Release **1.12.3** keeps workflow policy selection consistent and hardens recent parser and subprocess recovery behavior.
 
 Highlights:
 
-- **Provider reasoning field auto-recovery**: `runManagedStage()` detects when an LLM provider rejects the `reasoning` field in messages (common with `opencode-go` and similar providers), retries the stage with `--thinking off`, and keeps thinking disabled for the rest of the run. No user intervention required.
-- **Final-stage heading validation retry**: `runFinalStages()` retries report and checklist generation up to 3 times when required headings are missing. On each retry, the prompt is reinforced with the explicit list of missing headings to guide the LLM toward compliant output.
-- **Stage reset support**: Added `markStagePending()` to `lib/manifest.ts` for clean stage reset during retry flows.
+- **Directive policy consistency**: Loop development prompts now treat per-loop random numbers only as contextual seeds. If `RESPONSE.md` mentions policy, it must use the immutable policy selected in `DIRECTIVE.md` and recorded in the run manifest.
+- **Boundary regression coverage**: Tests now verify that random numbers in the `1-80` range are not labeled as `CREATIVITY/EXPLORATION`, preserving the documented `OPTIMIZATION` / `CREATIVITY` split.
+- **Recent recovery hardening**: The 1.12.x line also includes split-line marker canonicalization and safer subprocess loop handling, reducing false failures in reasoning-heavy or tool-active runs.
 
 See `CHANGELOG.md` for full history.
 
