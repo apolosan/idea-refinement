@@ -39,12 +39,13 @@ import type {
 	StageExecutionResult,
 	StageName,
 	StageRecord,
+	StageUsage,
 	WorkflowManifest,
 	WorkflowProgressEvent,
 } from "./types.ts";
 import type { WorkflowRuntimeControl } from "./workflow-runtime-control.ts";
 import { stageDisplayName, buildStageStatusMessage } from "./ui-monitor.ts";
-import { determineDirectivePolicy, extractOverallScore } from "./validation.ts";
+import { determineDirectivePolicy, extractComponentScores, extractOverallScore, isScoreFormulaConsistent } from "./validation.ts";
 import { assertValidLoopCount } from "./workflow-limits.ts";
 import { validateChecklistArtifact, validateReportArtifact } from "./final-artifact-validator.ts";
 import {
@@ -108,6 +109,23 @@ class StageValidationError extends Error {
 
 function isSectionExtractionError(error: unknown): error is Error {
 	return error instanceof Error && /Missing marked section|insufficient content/.test(error.message);
+}
+
+/**
+ * F-03 fix: deep-clone a StageUsage block. Used when the synthetic 'stages.learning' record
+ * mirrors the real 'stages.evaluate' record, to prevent shared-reference mutations.
+ * Plain JSON deep-clone is sufficient because StageUsage is a flat numeric record.
+ */
+function cloneStageUsage(usage: StageUsage): StageUsage {
+	return {
+		input: usage.input,
+		output: usage.output,
+		cacheRead: usage.cacheRead,
+		cacheWrite: usage.cacheWrite,
+		cost: usage.cost,
+		turns: usage.turns,
+		contextTokens: usage.contextTokens,
+	};
 }
 
 function isRetryableEvaluateValidationError(error: unknown): error is Error {
@@ -826,16 +844,34 @@ async function runLoop(options: {
 
 
 	const score = extractOverallScore(evalLearnSections["FEEDBACK.md"]);
+	// F-02 fix: capture all three sub-scores (Process Rigor, Material Result, Overall) and
+	// validate the 60/40 formula contract. `scoreComponents` is persisted on the manifest
+	// for auditability; incomplete or inconsistent sub-scores are reported via the
+	// `loop_completed` event message but do not gate the loop.
+	const scoreComponents = extractComponentScores(evalLearnSections["FEEDBACK.md"]);
 	loopEntry.score = score;
+	loopEntry.scoreComponents = scoreComponents;
+	const formulaConsistent = isScoreFormulaConsistent(scoreComponents, 2);
+	const formulaNote = scoreComponents.complete
+		? formulaConsistent
+			? "formula 60/40 OK"
+			: `formula 60/40 drift (expected ~${Math.round(scoreComponents.materialResult! * 0.6 + scoreComponents.processRigor! * 0.4)}, got ${scoreComponents.overall})`
+		: "incomplete sub-scores (Process Rigor / Material Result not all parsed)";
 
-	// Mark learning stage as success (derived from merged result)
+	// Mark learning stage as success (derived from merged result).
+	// F-03 fix: 'stages.learning' is a synthetic alias of 'stages.evaluate' because both
+	// are produced by the same subprocess call. Mark it explicitly so audit tools that
+	// aggregate per-stage token usage can skip the synthetic stage and avoid double-counting.
+	// The usage block is deep-cloned (not shared by reference) to prevent mutations on one
+	// stage record from leaking into the other.
 	loopEntry.stages.learning.status = "success";
+	loopEntry.stages.learning.synthetic = true;
 	loopEntry.stages.learning.startedAt = loopEntry.stages.evaluate.startedAt;
 	loopEntry.stages.learning.completedAt = loopEntry.stages.evaluate.completedAt;
 	loopEntry.stages.learning.exitCode = evaluateLearningResult.exitCode;
 	loopEntry.stages.learning.model = evaluateLearningResult.model;
 	loopEntry.stages.learning.stopReason = evaluateLearningResult.stopReason;
-	loopEntry.stages.learning.usage = evaluateLearningResult.usage;
+	loopEntry.stages.learning.usage = cloneStageUsage(evaluateLearningResult.usage);
 	emitWorkflowEvent(onEvent, {
 		type: "stage_completed",
 		relativeCallDir,
@@ -856,7 +892,7 @@ async function runLoop(options: {
 		relativeCallDir,
 		requestedLoops: loops,
 		completedLoops: manifest.completedLoops,
-		message: `Loop ${loopNumber}/${loops} completed${typeof score === "number" ? ` • score ${score}/100` : ""}`,
+		message: `Loop ${loopNumber}/${loops} completed${typeof score === "number" ? ` • score ${score}/100` : ""} • ${formulaNote}`,
 		loopNumber,
 		score,
 	});
@@ -1034,7 +1070,10 @@ async function copyIfExists(sourcePath: string, targetPath: string): Promise<boo
 
 async function ensureAuxiliaryManifestFiles(cwd: string, manifest: WorkflowManifest): Promise<void> {
 	const guardAuditLogPath = path.resolve(cwd, manifest.auxiliaryFiles.guardAuditLog);
-	await atomicWriteTextFile(guardAuditLogPath, "");
+	// S-01 fix: the guard audit log records every blocked attempt by the subprocess to
+	// access paths outside the protected roots (e.g. /etc/passwd, ~/.ssh). On multi-user
+	// hosts, this file must NOT be world-readable. 0o600 is the standard 'user-only' mode.
+	await atomicWriteTextFile(guardAuditLogPath, "", { mode: 0o600 });
 }
 
 async function seedResumedWorkspace(options: {

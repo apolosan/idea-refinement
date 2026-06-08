@@ -4,7 +4,9 @@
  *
  * This is intentionally asynchronous and does not gate workflow success (see docs/adr/0001-response-validator-role.md).
  *
- * Delegates to the unified validateResponse with strictness='full'.
+ * Delegates to the unified validateResponse (post-hoc, 85-point scale, threshold 50).
+ * F-01 fix: previously called with strictness='full' explicitly. The dual-mode API
+ * was removed; the single post-hoc check is the only contract now.
  * When `manifestPath` and `cwd` are provided, the output path and score are also recorded on run.json for auditability.
  */
 
@@ -33,7 +35,7 @@ export async function runResponseValidatorCheck(
 	}
 
 	const text = await readFile(responsePath, "utf-8");
-	const { checks, score, maxScore, passed } = validateResponse(text, "full");
+	const { checks, score, maxScore, passed } = validateResponse(text);
 
 	const outputPath = resolve(dirname(responsePath), "validator-check-output.md");
 	await mkdir(dirname(outputPath), { recursive: true });
@@ -43,7 +45,6 @@ export async function runResponseValidatorCheck(
 		"# Validator Check (integrated, non-critical)",
 		"",
 		`- **RESPONSE.md**: ${displayResponsePath}`,
-		`- **Strictness**: full`,
 		`- **Score**: ${score}/${maxScore}`,
 		`- **Status**: ${passed ? "PASS" : "FAIL (≥50/85 to pass)"}`,
 		"",

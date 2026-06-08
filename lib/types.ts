@@ -113,6 +113,13 @@ export interface StageRecord {
 	errorMessage?: string;
 	usage?: StageUsage;
 	carriedForwardFrom?: CarriedForwardStageMetadata;
+	/**
+	 * F-03 fix: marks a stage as a synthetic alias populated from another stage's result
+	 * (e.g. 'stages.learning' is a synthetic mirror of 'stages.evaluate' because they
+	 * are produced by the same subprocess call). Audit tools that aggregate per-stage
+	 * token usage MUST skip stages with `synthetic: true` to avoid double-counting.
+	 */
+	synthetic?: boolean;
 }
 
 export interface C7Snapshot {
@@ -147,6 +154,16 @@ export interface LoopManifestEntry {
 	/** When carried forward, identifies the source loop number within the seeded run. */
 	seededFromLoop?: number;
 	score?: number;
+	/**
+	 * F-02 fix: the three sub-scores required by the 60/40 formula contract.
+	 * `complete: true` only when all three sub-scores are present.
+	 */
+	scoreComponents?: {
+		processRigor?: number;
+		materialResult?: number;
+		overall?: number;
+		complete: boolean;
+	};
 	c7Snapshot?: C7Snapshot;
 	responsePath: string;
 	feedbackPath: string;

@@ -147,4 +147,30 @@ export async function run(): Promise<void> {
 	assert.ok(!/\.writeFile\(/.test(workflowSource), "lib/workflow.ts must not bypass the atomic helper with raw writeFile");
 	assert.ok(!/\.writeFile\(/.test(manifestSource), "lib/manifest.ts must not bypass the atomic helper with raw writeFile");
 	console.log("✓ critical workflow paths do not bypass the hardened persistence helper");
+
+	// S-01 fix: atomicWriteTextFile must accept a `mode` option so the guard audit log
+	// (logs/guard-denials.jsonl) can be persisted with 0o600 permissions. The file contains
+	// paths the subprocess tried to access (incl. attempts to escape to /etc/passwd, ~/.ssh, etc.)
+	// and must not be world-readable on multi-user hosts.
+	await withTempDir(async (dir) => {
+		const filePath = path.join(dir, "guard-denials.jsonl");
+		await atomicWriteTextFile(filePath, '{"attempt":"/etc/passwd"}\n', { mode: 0o600 });
+		const stat = await fs.stat(filePath);
+		const mode = (stat.mode & 0o777).toString(8);
+		assert.equal(mode, "600", `guard-denials.jsonl must be 0o600, got ${mode}`);
+	});
+	console.log("✓ atomicWriteTextFile honors mode: 0o600 for sensitive files");
+
+	// S-01 fix: when `mode` is omitted, the file's permissions remain umask-dependent
+	// (back-compat behavior). The fix is opt-in by design so non-sensitive artifacts are
+	// not affected.
+	await withTempDir(async (dir) => {
+		const filePath = path.join(dir, "public.md");
+		await atomicWriteTextFile(filePath, "public content\n");
+		const stat = await fs.stat(filePath);
+		const mode = stat.mode & 0o777;
+		// No assertion on exact mode (umask-dependent), but it must be readable by owner.
+		assert.ok(mode > 0, `file should be readable by owner, got mode ${mode.toString(8)}`);
+	});
+	console.log("✓ atomicWriteTextFile default mode is umask-dependent (back-compat preserved)");
 }

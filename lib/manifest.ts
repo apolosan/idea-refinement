@@ -292,6 +292,26 @@ function ensureInteger(value: unknown, field: string, sourcePath: string, minimu
 	return value as number;
 }
 
+// F-02 fix: sub-score normalizer for the 60/40 formula contract. Each sub-score is optional
+// in the persisted form (the model may emit them in any order), but `complete` is computed.
+function normalizeScoreComponents(value: Record<string, unknown>, field: string, sourcePath: string): NonNullable<LoopManifestEntry["scoreComponents"]> {
+	const processRigor = value.processRigor === undefined
+		? undefined
+		: ensureNumberInRange(value.processRigor, `${field}.processRigor`, sourcePath, 1, 100);
+	const materialResult = value.materialResult === undefined
+		? undefined
+		: ensureNumberInRange(value.materialResult, `${field}.materialResult`, sourcePath, 1, 100);
+	const overall = value.overall === undefined
+		? undefined
+		: ensureNumberInRange(value.overall, `${field}.overall`, sourcePath, 1, 100);
+	return {
+		processRigor,
+		materialResult,
+		overall,
+		complete: typeof processRigor === "number" && typeof materialResult === "number" && typeof overall === "number",
+	};
+}
+
 function ensureNumberInRange(value: unknown, field: string, sourcePath: string, minimum: number, maximum: number): number {
 	if (typeof value !== "number" || !Number.isFinite(value) || value < minimum || value > maximum) {
 		throw new Error(`Invalid workflow manifest at ${sourcePath}: ${field} must be a number between ${minimum} and ${maximum}.`);
@@ -404,6 +424,9 @@ function normalizeStageRecord(value: unknown, field: string, sourcePath: string,
 			contextTokens: ensureInteger(record.usage.contextTokens, `${field}.usage.contextTokens`, sourcePath, 0),
 		} : undefined,
 		carriedForwardFrom: normalizeCarriedForwardStageMetadata(record.carriedForwardFrom, `${field}.carriedForwardFrom`, sourcePath),
+		// F-03 fix: optional `synthetic` flag. Default to undefined (false-ish) to keep the
+		// schema additive — old manifests without this field still load cleanly.
+		synthetic: record.synthetic === true ? true : undefined,
 	};
 }
 
@@ -445,6 +468,8 @@ function normalizeLoopEntry(value: unknown, sourcePath: string, callDir: string)
 		seededFromRun,
 		seededFromLoop,
 		score: record.score === undefined ? undefined : ensureNumberInRange(record.score, `loops[${loopNumber}].score`, sourcePath, 1, 100),
+		// F-02 fix: optional sub-score block for the 60/40 formula contract.
+		scoreComponents: isObject(record.scoreComponents) ? normalizeScoreComponents(record.scoreComponents, `loops[${loopNumber}].scoreComponents`, sourcePath) : undefined,
 		c7Snapshot: isObject(record.c7Snapshot) ? {
 			hasChanges: record.c7Snapshot.hasChanges === true,
 			diffSummary: ensureString(record.c7Snapshot.diffSummary, `loops[${loopNumber}].c7Snapshot.diffSummary`, sourcePath),

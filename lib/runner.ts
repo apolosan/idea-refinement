@@ -320,8 +320,16 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 
 		runtimeControl?.ensureNotStopped();
 
-		const exitCode = await new Promise<number>((resolve, reject) => {
+		// F-04 fix: hoist the cleanup closure out of the executor so a try/finally
+		// around the await can guarantee the signal listeners and timers are torn
+		// down even if a future code change inserts a synchronous throw between
+		// listener registration and the first proc.on("error"/"close") handler.
+		let invokeCleanup: (() => void) | undefined;
+		let exitCode: number;
+		try {
+			exitCode = await new Promise<number>((resolve, reject) => {
 			let settled = false;
+			let cleanupCalled = false;
 			const settleResolve = (code: number) => {
 				if (settled) return;
 				settled = true;
@@ -353,6 +361,7 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 			let procStopped = false;
 			let earlySuccessCaptured = false;
 			let assistantMessageCount = 0;
+			let consecutiveAssistantMessagesWithoutTool = 0;
 
 			const stopProcess = (signal: NodeJS.Signals = "SIGTERM") => {
 				if (procStopped) return;
@@ -416,12 +425,18 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 			process.once("SIGINT", onParentSignal);
 
 			const cleanup = () => {
+				if (cleanupCalled) return;
+				cleanupCalled = true;
 				clearInactivityTimer();
 				if (stopKillTimer) { clearTimeout(stopKillTimer); stopKillTimer = undefined; }
 				process.off("SIGTERM", onParentSignal);
 				process.off("SIGINT", onParentSignal);
 				runtimeControl?.detachProcess(stageHandle);
 			};
+			// F-04 fix: expose cleanup to the outer try/finally guard so the
+			// listeners are removed even if a future code path bypasses the
+			// proc.on("error") / proc.on("close") handlers.
+			invokeCleanup = cleanup;
 
 			const stdoutDecoder = new StringDecoder("utf8");
 			const stderrDecoder = new StringDecoder("utf8");
@@ -441,6 +456,7 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 				if (earlySuccessCaptured || loopingError) return;
 
 				if (parsed.type === "tool_execution_start") {
+					consecutiveAssistantMessagesWithoutTool = 0;
 					const toolName = typeof parsed.toolName === "string" ? parsed.toolName : "tool";
 					emitProgress(`Executing tool ${toolName}...`);
 					emitEvent({ type: "tool_execution_start", toolName, args: parsed.args });
@@ -448,6 +464,7 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 				}
 
 				if (parsed.type === "tool_execution_end") {
+					consecutiveAssistantMessagesWithoutTool = 0;
 					const toolName = typeof parsed.toolName === "string" ? parsed.toolName : "tool";
 					const isError = parsed.isError === true;
 					emitProgress(isError ? `Tool ${toolName} returned an error.` : `Tool ${toolName} completed.`);
@@ -496,6 +513,7 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 				const normalizedAssistantText = lastAssistant.text ? normalizeMarkdown(lastAssistant.text) : "";
 				if (normalizedAssistantText) {
 					assistantMessageCount += 1;
+					consecutiveAssistantMessagesWithoutTool += 1;
 				}
 
 				emitProgress(lastAssistant.text ? "Response received, validating output..." : "Turn completed, waiting for next step...", true);
@@ -507,9 +525,9 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 					return;
 				}
 
-				if (normalizedAssistantText && assistantMessageCount >= maxAssistantMessages) {
+				if (normalizedAssistantText && consecutiveAssistantMessagesWithoutTool >= maxAssistantMessages) {
 					loopingError = new Error(
-						`Stage produced ${assistantMessageCount} assistant responses without terminating; possible subprocess loop. Last stopReason: ${lastAssistant.stopReason ?? "unknown"}.`,
+						`Stage produced ${consecutiveAssistantMessagesWithoutTool} assistant responses without tool activity or termination; possible subprocess loop. Total assistant responses: ${assistantMessageCount}. Last stopReason: ${lastAssistant.stopReason ?? "unknown"}.`,
 					);
 					stopProcess("SIGTERM");
 					return;
@@ -559,6 +577,13 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 				settleResolve(code === null ? 1 : code);
 			});
 		});
+	} finally {
+		// F-04 fix: structural guarantee that cleanup runs after the subprocess
+		// promise settles, even on a synchronous throw inside the executor body.
+		// `cleanup()` is idempotent (early-returns when already called by the
+		// proc.on("error") or proc.on("close") handlers), so this is safe.
+		invokeCleanup?.();
+	}
 
 		await Promise.all([finalizeWriteStream(stdoutLogStream), finalizeWriteStream(stderrLogStream)]);
 

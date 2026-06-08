@@ -274,6 +274,46 @@ export async function run(): Promise<void> {
 		console.log("✓ runPiStage aborts explicit assistant-response loops");
 	});
 
+	// Assistant turns that request/complete tools are legitimate progress and should not count
+	// as an uninterrupted subprocess loop.
+	await withTempDir(async (dir) => {
+		const scriptPath = path.join(dir, "tool-use-progress.js");
+		const logPath = path.join(dir, "logs", "tool-use-progress.jsonl");
+		const stderrPath = path.join(dir, "logs", "tool-use-progress.stderr.log");
+		await fs.writeFile(
+			scriptPath,
+			[
+				"function out(event) { process.stdout.write(JSON.stringify(event) + '\\n'); }",
+				"out({ type: 'session' });",
+				"for (let count = 1; count <= 8; count += 1) {",
+				"  out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'tool request #' + count }], stopReason: 'toolUse' } });",
+				"  out({ type: 'tool_execution_start', toolName: 'read', args: { path: 'file-' + count + '.md' } });",
+				"  out({ type: 'tool_execution_end', toolName: 'read', isError: false });",
+				"}",
+				"out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'FINAL PAYLOAD' }], stopReason: 'stop' } });",
+			].join("\n"),
+			"utf8",
+		);
+
+		const result = await runPiStage({
+			cwd: dir,
+			systemPrompt: "system",
+			userPrompt: "user",
+			logPath,
+			stderrPath,
+			protectedRoots: [],
+			maxAssistantMessages: 4,
+			invocation: {
+				command: process.execPath,
+				args: [scriptPath],
+			},
+		});
+
+		assert.equal(result.text.trim(), "FINAL PAYLOAD");
+		assert.equal(result.stopReason, "stop");
+		console.log("✓ runPiStage allows multi-turn tool-use progress without false loop abort");
+	});
+
 	// Test inactivity timeout mechanism
 	await withTempDir(async (dir) => {
 		// Script that hangs indefinitely (never exits, never sends message_end)
@@ -338,5 +378,100 @@ export async function run(): Promise<void> {
 		});
 		assert.equal(result.text.trim(), "Done");
 		console.log("✓ timeout=0 disables inactivity timeout");
+	});
+
+	// F-04 fix: signal listeners on the parent process must be cleaned up even when
+	// the subprocess fails before its stdout/stderr handlers attach. The prior code
+	// only invoked cleanup() in proc.on("error") and proc.on("close"), so any
+	// failure between process.once(SIGTERM/SIGINT) and the first stream handler
+	// would leak two listeners per stage run.
+	await withTempDir(async (dir) => {
+		const scriptPath = path.join(dir, "explode-immediately.js");
+		const logPath = path.join(dir, "logs", "explode.jsonl");
+		const stderrPath = path.join(dir, "logs", "explode.stderr.log");
+		await fs.writeFile(
+			scriptPath,
+			// The fake interpreter that fails synchronously before any handler attach.
+			"process.kill(process.pid, 'SIGKILL');\n",
+			"utf8",
+		);
+
+		const sigtermBefore = process.listenerCount("SIGTERM");
+		const sigintBefore = process.listenerCount("SIGINT");
+
+		await assert.rejects(
+			async () => {
+				await runPiStage({
+					cwd: dir,
+					systemPrompt: "system",
+					userPrompt: "user",
+					logPath,
+					stderrPath,
+					protectedRoots: [],
+					invocation: {
+						command: process.execPath,
+						args: [scriptPath],
+					},
+				});
+			},
+			/.*/, // any error is fine; we just need to verify cleanup ran
+		);
+
+		// Allow any microtasks queued by 'error'/'close' to drain.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		assert.equal(
+			process.listenerCount("SIGTERM"),
+			sigtermBefore,
+			`SIGTERM listener count must return to baseline (${sigtermBefore}) after a failing stage; got ${process.listenerCount("SIGTERM")}`,
+		);
+		assert.equal(
+			process.listenerCount("SIGINT"),
+			sigintBefore,
+			`SIGINT listener count must return to baseline (${sigintBefore}) after a failing stage; got ${process.listenerCount("SIGINT")}`,
+		);
+		console.log("✓ runPiStage cleans up signal listeners even on synchronous subprocess failure");
+	});
+
+	// F-04 fix: running the stage N times in sequence must not accumulate signal listeners.
+	await withTempDir(async (dir) => {
+		const scriptPath = path.join(dir, "quick-exit.js");
+		const logPath = path.join(dir, "logs", "leak.jsonl");
+		const stderrPath = path.join(dir, "logs", "leak.stderr.log");
+		await fs.writeFile(
+			scriptPath,
+			'process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" } }) + "\\n");\nsetTimeout(() => process.exit(0), 10);',
+			"utf8",
+		);
+
+		const sigtermBefore = process.listenerCount("SIGTERM");
+		const sigintBefore = process.listenerCount("SIGINT");
+
+		for (let i = 0; i < 5; i += 1) {
+			await runPiStage({
+				cwd: dir,
+				systemPrompt: "system",
+				userPrompt: "user",
+				logPath,
+				stderrPath,
+				protectedRoots: [],
+				invocation: {
+					command: process.execPath,
+					args: [scriptPath],
+				},
+			});
+		}
+
+		assert.equal(
+			process.listenerCount("SIGTERM"),
+			sigtermBefore,
+			`SIGTERM listeners must not accumulate over 5 sequential runs; was ${sigtermBefore}, now ${process.listenerCount("SIGTERM")}`,
+		);
+		assert.equal(
+			process.listenerCount("SIGINT"),
+			sigintBefore,
+			`SIGINT listeners must not accumulate over 5 sequential runs; was ${sigintBefore}, now ${process.listenerCount("SIGINT")}`,
+		);
+		console.log("✓ runPiStage does not accumulate signal listeners across sequential runs");
 	});
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.1 - 2026-06-08
+
+### Fixed
+- `runPiStage()` no longer misclassifies multi-turn tool-use progress as a subprocess loop. The assistant response cap now applies to consecutive assistant messages without tool activity, preventing false failures such as `Last stopReason: toolUse` while preserving loop protection for repeated assistant-only output.
+
 ## 1.12.0 - 2026-05-23
 
 ### Fixed

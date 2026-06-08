@@ -75,10 +75,23 @@ export async function run(): Promise<void> {
 	assert.equal(noTags.passed, false);
 	console.log("✓ validateResponse rejects response without epistemic tags");
 
-	const withAdopt = validateResponse(buildValidResponse().replace("Keep", "Adopt"));
-	const adoptCheck = withAdopt.checks.find((c) => c.name.includes("Adopt"));
-	assert.equal(adoptCheck?.passed, false);
-	console.log("✓ validateResponse detects prohibited use of 'Adopt'");
+	// F-01 fix: 'fast' mode is dead code. The unified validator now requires [RISK] or [INFERENCE]
+	// (previously the C7 check was split between the two modes; only the 'full' check was reachable
+	// in production). Without those epistemic tags, C7 must fail.
+	const noRiskTags = validateResponse(buildValidResponse().replace("[RISK]", "").replace("[INFERENCE]", ""));
+	const c7Check = noRiskTags.checks.find((c) => c.name.startsWith("C7:"));
+	assert.equal(c7Check?.passed, false);
+	console.log("✓ validateResponse C7 fails when neither [RISK] nor [INFERENCE] is present");
+
+	const withRisk = validateResponse(buildValidResponse().replace("[INFERENCE]", ""));
+	const c7WithRisk = withRisk.checks.find((c) => c.name.startsWith("C7:"));
+	assert.equal(c7WithRisk?.passed, true);
+	console.log("✓ validateResponse C7 passes when [RISK] is present");
+
+	const withInference = validateResponse(buildValidResponse().replace("[RISK]", ""));
+	const c7WithInference = withInference.checks.find((c) => c.name.startsWith("C7:"));
+	assert.equal(c7WithInference?.passed, true);
+	console.log("✓ validateResponse C7 passes when [INFERENCE] is present");
 
 	const strayRows = validateResponse(buildInvalidResponseWithStrayRowsOutsideMatrix());
 	const strayRowsCheck = strayRows.checks.find((c) => c.name.startsWith("C3:"));
@@ -95,4 +108,20 @@ export async function run(): Promise<void> {
 	const sectionChecks = noSections.checks.filter((c) => c.name.startsWith("C2:"));
 	assert.ok(sectionChecks.some((c) => !c.passed));
 	console.log("✓ validateResponse checks required sections");
+
+	// F-01 fix: the unified validator is a single post-hoc check, no longer a dual-mode API.
+	// Threshold is 50/85, not 60/100.
+	const passingAtOldFastThreshold = validateResponse(buildValidResponse());
+	assert.equal(passingAtOldFastThreshold.maxScore, 85, "maxScore must be 85 (full mode baseline)");
+	assert.equal(passingAtOldFastThreshold.passed, true, "valid response should pass at 50/85");
+	console.log("✓ validateResponse uses 85-point scale (post-hoc 'full' baseline)");
+
+	// F-01 fix: the strictness parameter has been removed. Calling with two arguments must be
+	// a runtime error (a 2-arg call should not silently fall through to the dead "fast" path).
+	assert.throws(
+		// @ts-expect-error: strictness parameter was removed in F-01; this call is invalid by design.
+		() => validateResponse(buildValidResponse(), "fast"),
+		/strictness|expects exactly 1 argument/i,
+	);
+	console.log("✓ validateResponse rejects the removed strictness parameter at runtime");
 }

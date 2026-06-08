@@ -45,6 +45,14 @@ export function isCriticalWorkflowArtifactPath(filePath: string): boolean {
 export interface AtomicWriteOptions {
 	beforeRename?: (details: { filePath: string; tempPath: string }) => Promise<void> | void;
 	tempPath?: string;
+	/**
+	 * S-01 fix: optional POSIX file mode to apply to the persisted file.
+	 * The default behavior (mode omitted) is umask-dependent, preserving back-compat
+	 * for all non-sensitive artifacts. Sensitive paths such as the guard audit log
+	 * (logs/guard-denials.jsonl) MUST pass { mode: 0o600 } to prevent the file from
+	 * being world-readable on multi-user hosts.
+	 */
+	mode?: number;
 }
 
 /**
@@ -84,7 +92,11 @@ export async function atomicWriteTextFile(filePath: string, content: string, opt
 		path.dirname(filePath),
 		`.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}-${randomUUID()}`,
 	);
-	const fileHandle = await fs.open(tempPath, "w");
+	// S-01 fix: when an explicit mode is provided, open the file with that mode so the
+	// temp + final file inherit the requested permissions. The mode is applied before the
+	// content is written, so the final file is 0o600 end-to-end (no race window where the
+	// file is world-readable even briefly).
+	const fileHandle = await fs.open(tempPath, "w", options.mode);
 	let renamed = false;
 
 	try {
@@ -92,6 +104,13 @@ export async function atomicWriteTextFile(filePath: string, content: string, opt
 		await fileHandle.sync();
 	} finally {
 		await fileHandle.close();
+	}
+
+	// S-01 fix: the rename() syscall preserves the source mode, so the final file already
+	// has the requested mode after the rename. The explicit chmod() is a belt-and-suspenders
+	// pass for filesystems where the rename mode is not preserved (rare, but cheap to guard).
+	if (options.mode !== undefined) {
+		await fs.chmod(tempPath, options.mode);
 	}
 
 	try {

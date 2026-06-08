@@ -184,6 +184,121 @@ export async function run(): Promise<void> {
 	console.log("✓ saveManifest persists JSON correctly");
 
 	await withTempDir(async (dir) => {
+		// F-02 fix: scoreComponents must round-trip through saveManifest + readManifest.
+		const manifestPath = path.join(dir, "run.json");
+		const manifest = createInitialManifest({
+			cwd: dir,
+			workspace: {
+				baseDir: path.join(dir, "docs", "idea_refinement"),
+				callDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01"),
+				logsDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "logs"),
+				loopsDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "loops"),
+				rootFiles: {
+					idea: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "IDEA.md"),
+					directive: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "DIRECTIVE.md"),
+					learning: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "LEARNING.md"),
+					criteria: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "CRITERIA.md"),
+					diagnosis: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "DIAGNOSIS.md"),
+					metrics: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "METRICS.md"),
+					backlog: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "BACKLOG.md"),
+					response: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "RESPONSE.md"),
+					feedback: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "FEEDBACK.md"),
+					manifest: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "RUN.json"),
+					report: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "REPORT.md"),
+					checklist: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "CHECKLIST.md"),
+				},
+				relativePaths: {
+					idea: "docs/idea_refinement/artifacts_call_01/IDEA.md",
+					directive: "docs/idea_refinement/artifacts_call_01/DIRECTIVE.md",
+					learning: "docs/idea_refinement/artifacts_call_01/LEARNING.md",
+					criteria: "docs/idea_refinement/artifacts_call_01/CRITERIA.md",
+					diagnosis: "docs/idea_refinement/artifacts_call_01/DIAGNOSIS.md",
+					metrics: "docs/idea_refinement/artifacts_call_01/METRICS.md",
+					backlog: "docs/idea_refinement/artifacts_call_01/BACKLOG.md",
+					response: "docs/idea_refinement/artifacts_call_01/RESPONSE.md",
+					feedback: "docs/idea_refinement/artifacts_call_01/FEEDBACK.md",
+					report: "docs/idea_refinement/artifacts_call_01/REPORT.md",
+					checklist: "docs/idea_refinement/artifacts_call_01/CHECKLIST.md",
+				},
+			},
+			callNumber: 1,
+			requestedLoops: 1,
+			assumptions: ["A1"],
+		});
+		manifest.loops.push(createLoopEntry({
+			cwd: dir,
+			loopNumber: 1,
+			randomNumber: 50,
+			loopDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "loops", "loop_01"),
+			logsDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "loops", "loop_01", "logs"),
+		}));
+		manifest.loops[0].scoreComponents = { processRigor: 72, materialResult: 68, overall: 70, complete: true };
+		await saveManifest(manifestPath, manifest);
+		const reloaded = await readManifest(manifestPath);
+		assert.deepEqual(reloaded.loops[0].scoreComponents, { processRigor: 72, materialResult: 68, overall: 70, complete: true });
+	});
+	console.log("✓ scoreComponents round-trips through saveManifest + readManifest");
+
+	await withTempDir(async (dir) => {
+		// F-02 fix: incomplete scoreComponents (one or more sub-scores missing) must persist
+		// as `complete: false` rather than throw, so the audit trail is preserved.
+		const manifestPath = path.join(dir, "run.json");
+		const manifest = createInitialManifest({
+			cwd: dir,
+			workspace: {
+				baseDir: path.join(dir, "docs", "idea_refinement"),
+				callDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01"),
+				logsDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "logs"),
+				loopsDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "loops"),
+				rootFiles: {
+					idea: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "IDEA.md"),
+					directive: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "DIRECTIVE.md"),
+					learning: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "LEARNING.md"),
+					criteria: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "CRITERIA.md"),
+					diagnosis: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "DIAGNOSIS.md"),
+					metrics: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "METRICS.md"),
+					backlog: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "BACKLOG.md"),
+					response: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "RESPONSE.md"),
+					feedback: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "FEEDBACK.md"),
+					manifest: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "RUN.json"),
+					report: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "REPORT.md"),
+					checklist: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "CHECKLIST.md"),
+				},
+				relativePaths: {
+					idea: "docs/idea_refinement/artifacts_call_01/IDEA.md",
+					directive: "docs/idea_refinement/artifacts_call_01/DIRECTIVE.md",
+					learning: "docs/idea_refinement/artifacts_call_01/LEARNING.md",
+					criteria: "docs/idea_refinement/artifacts_call_01/CRITERIA.md",
+					diagnosis: "docs/idea_refinement/artifacts_call_01/DIAGNOSIS.md",
+					metrics: "docs/idea_refinement/artifacts_call_01/METRICS.md",
+					backlog: "docs/idea_refinement/artifacts_call_01/BACKLOG.md",
+					response: "docs/idea_refinement/artifacts_call_01/RESPONSE.md",
+					feedback: "docs/idea_refinement/artifacts_call_01/FEEDBACK.md",
+					report: "docs/idea_refinement/artifacts_call_01/REPORT.md",
+					checklist: "docs/idea_refinement/artifacts_call_01/CHECKLIST.md",
+				},
+			},
+			callNumber: 1,
+			requestedLoops: 1,
+			assumptions: ["A1"],
+		});
+		manifest.loops.push(createLoopEntry({
+			cwd: dir,
+			loopNumber: 1,
+			randomNumber: 50,
+			loopDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "loops", "loop_01"),
+			logsDir: path.join(dir, "docs", "idea_refinement", "artifacts_call_01", "loops", "loop_01", "logs"),
+		}));
+		manifest.loops[0].scoreComponents = { processRigor: undefined, materialResult: 90, overall: 90, complete: false };
+		await saveManifest(manifestPath, manifest);
+		const reloaded = await readManifest(manifestPath);
+		assert.equal(reloaded.loops[0].scoreComponents?.processRigor, undefined);
+		assert.equal(reloaded.loops[0].scoreComponents?.materialResult, 90);
+		assert.equal(reloaded.loops[0].scoreComponents?.complete, false);
+	});
+	console.log("✓ scoreComponents persists incomplete sub-scores with complete=false");
+
+	await withTempDir(async (dir) => {
 		const manifestPath = path.join(dir, "v1-run.json");
 		await fs.writeFile(manifestPath, `${JSON.stringify({
 			schemaVersion: 1,

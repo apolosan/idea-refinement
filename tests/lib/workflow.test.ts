@@ -254,6 +254,14 @@ export async function run(): Promise<void> {
 		}
 		await fs.access(path.join(result.callDir, "run.json"));
 		await fs.access(path.resolve(dir, result.manifest.auxiliaryFiles.guardAuditLog));
+		// S-01 fix: guard-denials.jsonl must be 0o600 so blocked-path attempts are not
+		// world-readable on multi-user hosts. Skipped on Windows where POSIX modes are
+		// not honored.
+		if (process.platform !== "win32") {
+			const guardStat = await fs.stat(path.resolve(dir, result.manifest.auxiliaryFiles.guardAuditLog));
+			const guardMode = (guardStat.mode & 0o777).toString(8);
+			assert.equal(guardMode, "600", `guard-denials.jsonl must be 0o600, got ${guardMode}`);
+		}
 
 		// X1 fix: minimum content assertions for bootstrap artifacts
 		const directive = await fs.readFile(path.resolve(dir, result.manifest.files.directive), "utf-8");
@@ -284,11 +292,33 @@ export async function run(): Promise<void> {
 		assert.equal(loop.loopNumber, 1);
 		assert.ok(loop.randomNumber >= 1 && loop.randomNumber <= 100);
 		assert.equal(loop.score, 70);
+		// F-02 fix: the 60/40 formula sub-scores must be captured and persisted on the manifest.
+		// The fake script emits Process Rigor=72, Material Result=68, Overall=70; expected
+		// rounded score is 68*0.6 + 72*0.4 = 69.6 -> 70 (matches Overall within tolerance).
+		assert.ok(loop.scoreComponents, "scoreComponents must be persisted on the loop entry");
+		assert.equal(loop.scoreComponents.processRigor, 72);
+		assert.equal(loop.scoreComponents.materialResult, 68);
+		assert.equal(loop.scoreComponents.overall, 70);
+		assert.equal(loop.scoreComponents.complete, true);
 		assert.ok(loop.backlogPath.includes("loop_01/BACKLOG.md"));
 		assert.deepEqual(loop.rawAttemptPaths, { develop: [], evaluate: [], learning: [] });
 		assert.ok(loop.stages.develop.status === "success" || loop.stages.develop.status === "failed");
 		assert.ok(loop.stages.evaluate.status === "success" || loop.stages.evaluate.status === "failed");
 		assert.ok(loop.stages.learning.status === "success" || loop.stages.learning.status === "failed");
+		// F-03 fix: 'stages.learning' is a synthetic alias of 'stages.evaluate' (single subprocess).
+		// It must be marked so audit tools that sum token usage by stage do not double-count
+		// the same usage block.
+		assert.equal(loop.stages.learning.synthetic, true, "stages.learning.synthetic must be true after loop completion");
+		// F-03 fix: 'stages.learning.usage' must be a value-copy (deep clone) of 'stages.evaluate.usage',
+		// not a shared reference. Mutating one must not affect the other.
+		assert.ok(loop.stages.learning.usage, "stages.learning.usage must be populated");
+		assert.ok(loop.stages.evaluate.usage, "stages.evaluate.usage must be populated");
+		assert.notEqual(loop.stages.learning.usage, loop.stages.evaluate.usage, "stages.learning.usage and stages.evaluate.usage must not share a reference");
+		// Even if we mutate learning.usage, evaluate.usage must remain unchanged.
+		const evaluateUsageBefore = JSON.parse(JSON.stringify(loop.stages.evaluate.usage));
+		loop.stages.learning.usage!.turns = 9999;
+		loop.stages.learning.usage!.input = 12345;
+		assert.deepEqual(loop.stages.evaluate.usage, evaluateUsageBefore, "mutating stages.learning.usage must not affect stages.evaluate.usage");
 
 		// Verify events
 		assert.ok(events.includes("workflow_started"));

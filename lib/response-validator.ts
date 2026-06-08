@@ -5,16 +5,24 @@
  * Enforces minimum criteria to prevent metatext/planning-only patterns.
  *
  * Uses unified validation constants from validation-constants.ts.
- * Supports two strictness levels:
- *   - 'fast'  : 100-point scale, threshold 60 (used inside the workflow loop).
- *   - 'full'  : 85-point scale, threshold 50 (used for post-hoc checks).
+ *
+ * F-01 fix: the prior implementation exposed a 'fast' / 'full' dual-mode API,
+ * but the 'fast' branch was never reached by any production caller (the only
+ * caller, validator-check.ts, hard-codes 'full'). The JSDoc claimed 'fast' was
+ * "used inside the workflow loop", but the workflow loop never imports this
+ * module — it relies on the marker-parser instead. To remove the lying branch,
+ * this file is now a single, post-hoc, non-blocking QA check.
+ *
+ * - 85-point scale, threshold 50.
+ * - The previously 'full'-only C7 rule ([RISK] or [INFERENCE] required) is now
+ *   the only C7 rule.
+ * - The previously 'fast'-only C7 rule (prohibit "Adopt") is gone.
  */
 
 import {
 	DECISION_TERMS,
 	EPISTEMIC_TAGS,
 	MIN_DECISION_COUNT,
-	MIN_FACT_COUNT,
 	MIN_LINE_COUNT,
 	MIN_TAG_COUNT,
 	REQUIRED_SECTIONS,
@@ -31,6 +39,22 @@ interface ValidationCheck {
 	name: string;
 	passed: boolean;
 	detail?: string;
+}
+
+/**
+ * F-01 fix: arity guard for the removed `strictness` parameter.
+ * Throws a descriptive runtime error so that any lingering 2-arg call site
+ * (or copy-pasted test) fails loudly instead of silently falling through to
+ * the dead "fast" path.
+ */
+function rejectStrictnessArgument(arity: number): void {
+	if (arity !== 1) {
+		throw new Error(
+			`validateResponse expects exactly 1 argument (text). Received ${arity}. ` +
+				`The 'strictness' parameter was removed in F-01 because 'fast' mode was dead code. ` +
+				`See docs/IMPROVEMENTS_REPORT.md (F-01).`,
+		);
+	}
 }
 
 function getSectionLines(text: string, sectionName: string): string[] {
@@ -64,11 +88,13 @@ function countMatrixRows(lines: string[]): number {
 	}).length;
 }
 
-export function validateResponse(text: string, strictness: "fast" | "full" = "fast"): ValidationResult {
+export function validateResponse(text: string): ValidationResult {
+	rejectStrictnessArgument(arguments.length);
+
 	const checks: ValidationCheck[] = [];
 	let points = 0;
-	const maxPoints = strictness === "fast" ? 100 : 85;
-	const threshold = strictness === "fast" ? 60 : 50;
+	const maxPoints = 85;
+	const threshold = 50;
 
 	// C1: Minimum line count
 	const lines = text.split("\n").filter((l) => l.trim().length > 0).length;
@@ -78,7 +104,7 @@ export function validateResponse(text: string, strictness: "fast" | "full" = "fa
 		passed: c1,
 		detail: `${lines} lines found`,
 	});
-	if (c1) points += strictness === "fast" ? 15 : 10;
+	if (c1) points += 10;
 
 	// C2: Required sections present
 	let missingSections = 0;
@@ -90,13 +116,8 @@ export function validateResponse(text: string, strictness: "fast" | "full" = "fa
 			passed: found,
 		});
 	}
-	if (strictness === "fast") {
-		const c2Score = Math.max(0, 20 - missingSections * 3);
-		points += c2Score;
-	} else {
-		if (missingSections === 0) points += 15;
-		else points += Math.max(0, 15 - missingSections * 3);
-	}
+	if (missingSections === 0) points += 15;
+	else points += Math.max(0, 15 - missingSections * 3);
 
 	// C3: At least 2 alternatives inside the dedicated matrix section
 	const matrixSectionLines = getSectionLines(text, "Minimum alternatives matrix");
@@ -125,7 +146,7 @@ export function validateResponse(text: string, strictness: "fast" | "full" = "fa
 		passed: hasTags,
 		detail: `${tagCount} tags found`,
 	});
-	if (hasTags) points += strictness === "fast" ? 15 : 10;
+	if (hasTags) points += 10;
 
 	// C5: Decision terms used
 	let decisionCount = 0;
@@ -138,49 +159,29 @@ export function validateResponse(text: string, strictness: "fast" | "full" = "fa
 		passed: hasDecisions,
 		detail: `${decisionCount} terms found`,
 	});
-	if (hasDecisions) points += strictness === "fast" ? 15 : 10;
+	if (hasDecisions) points += 10;
 
-	// C6: Evidence citations
+	// C6: [FACT] with file reference (>50%)
 	const factWithRef = (text.match(/\[FACT\]/g) || []).length;
-	if (strictness === "fast") {
-		const hasFactRefs = factWithRef >= MIN_FACT_COUNT;
-		checks.push({
-			name: "C6: At least 2 [FACT] citations",
-			passed: hasFactRefs,
-			detail: `${factWithRef} citations found`,
-		});
-		if (hasFactRefs) points += 10;
-	} else {
-		const factRefs = text.match(/\[FACT\].*?[.:]\s*[^\s]+\.(ts|md|json)/g);
-		const c6Passed = factWithRef === 0 || (factRefs !== null && factRefs.length >= Math.ceil(factWithRef * 0.5));
-		checks.push({
-			name: "C6: [FACT] with file reference (>50%)",
-			passed: c6Passed,
-			detail: `${factRefs?.length ?? 0}/${factWithRef} refs`,
-		});
-		if (c6Passed) points += 10;
-	}
+	const factRefs = text.match(/\[FACT\].*?[.:]\s*[^\s]+\.(ts|md|json)/g);
+	const c6Passed = factWithRef === 0 || (factRefs !== null && factRefs.length >= Math.ceil(factWithRef * 0.5));
+	checks.push({
+		name: "C6: [FACT] with file reference (>50%)",
+		passed: c6Passed,
+		detail: `${factRefs?.length ?? 0}/${factWithRef} refs`,
+	});
+	if (c6Passed) points += 10;
 
-	// C7: fast mode checks "Adopt"; full mode checks [RISK] or [INFERENCE]
-	if (strictness === "fast") {
-		const hasAdopt = /\b[Aa]dopt\b/.test(text);
-		checks.push({
-			name: "C7: Does NOT use 'Adopt'",
-			passed: !hasAdopt,
-			detail: hasAdopt ? "'Adopt' found" : "no invalid term",
-		});
-		if (!hasAdopt) points += 5;
-	} else {
-		const hasRisk = text.includes("[RISK]");
-		const hasInference = text.includes("[INFERENCE]");
-		const c7Passed = hasRisk || hasInference;
-		checks.push({
-			name: "C7: Contains [RISK] or [INFERENCE]",
-			passed: c7Passed,
-			detail: hasRisk ? "[RISK] found" : hasInference ? "[INFERENCE] found" : "none",
-		});
-		if (c7Passed) points += 5;
-	}
+	// C7: requires [RISK] or [INFERENCE] (was 'full' mode in the prior dual-mode API)
+	const hasRisk = text.includes("[RISK]");
+	const hasInference = text.includes("[INFERENCE]");
+	const c7Passed = hasRisk || hasInference;
+	checks.push({
+		name: "C7: Contains [RISK] or [INFERENCE]",
+		passed: c7Passed,
+		detail: hasRisk ? "[RISK] found" : hasInference ? "[INFERENCE] found" : "none",
+	});
+	if (c7Passed) points += 5;
 
 	// C8: Metrics change described (before/after)
 	const hasMetricDelta = /\bbefore\b.*\bafter\b|\bafter\b.*\bbefore\b|\bbaseline\b|\bbefore\/after\b/i.test(text);
@@ -191,7 +192,7 @@ export function validateResponse(text: string, strictness: "fast" | "full" = "fa
 		passed: c8,
 		detail: c8 ? "metrics delta found" : "no numeric before/after detected",
 	});
-	if (c8) points += strictness === "fast" ? 5 : 10;
+	if (c8) points += 10;
 
 	return {
 		passed: points >= threshold,
