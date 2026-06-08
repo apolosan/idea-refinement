@@ -685,6 +685,7 @@ async function runLoop(options: {
 				loopNumber,
 				requestedLoops: loops,
 				randomNumber: loopRandomNumber,
+				directivePolicy: manifest.directivePolicy,
 			}),
 			promptContext,
 		].filter(Boolean).join("\n\n"),

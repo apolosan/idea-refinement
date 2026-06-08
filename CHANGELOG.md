@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.12.3 - 2026-06-08
+
+### Fixed
+- Loop development prompts now state that per-loop random numbers are only contextual seeds, not policy selectors. `RESPONSE.md` must use the immutable policy from `DIRECTIVE.md`/the run manifest when it mentions policy, preventing cases like loop random `68` being labeled as `CREATIVITY/EXPLORATION`.
+- Added regression coverage for loop prompts so a random number in the `1-80` band is not associated with `CREATIVITY/EXPLORATION`.
+
+## 1.12.2 - 2026-06-08
+
+### Fixed
+- Bootstrap prompts now restate the directive policy boundary explicitly: random numbers `1-80` select `OPTIMIZATION`, while `81-100` select `CREATIVITY/EXPLORATION`. This reinforces the existing `determineDirectivePolicy()` rule and prevents generated directives from inverting the split.
+- Added prompt regression coverage for the `80` and `81` boundary cases.
+
 ## 1.12.1 - 2026-06-08
 
 ### Fixed

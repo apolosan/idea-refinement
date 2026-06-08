@@ -262,8 +262,10 @@ This environment variable is used internally by the extension to protect artifac
 - The initial random number only defines the primary active policy in `DIRECTIVE.md`:
   - `1-80` → `OPTIMIZATION`
   - `81-100` → `CREATIVITY/EXPLORATION`
+- The bootstrap prompt repeats the same boundary rule together with the computed policy so generated directives cannot invert the 80/20 split.
 - `DIRECTIVE.md` always includes both policies (`OPTIMIZATION` and `CREATIVITY/EXPLORATION`); the draw only sets which one is marked in `Selected Policy`.
 - Each loop's random number is forwarded to the development agent as a contextual seed, without the ability to overwrite the directive.
+- Loop artifacts must not derive or carry forward a new policy from per-loop random numbers; if `RESPONSE.md` mentions policy, it must use the immutable policy selected in `DIRECTIVE.md`.
 - The extension is kept modular to facilitate maintenance and testing.
 
 ## Tests

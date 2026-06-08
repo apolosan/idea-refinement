@@ -110,6 +110,8 @@ Rules:
 - In before/after comparisons, the after-state must end in an observable outcome, not a setup step.
 - End with an operational decision, explicit discards, and concrete next focuses.
 - The loop random number is only a seed for variety or prioritization. It must never override DIRECTIVE.md.
+- RESPONSE.md must not declare a new loop policy from this loop's random number. If it mentions a policy, it must cite the immutable Selected Policy from DIRECTIVE.md.
+- Never carry forward or infer a policy from a previous loop's random number or prose.
 - Write in English.
 - Do not include explanations outside the final document.
 
@@ -265,6 +267,7 @@ export function buildInitialArtifactsUserPrompt(options: {
 		`Artifacts directory for this call: ${toProjectRelativePath(cwd, workspace.callDir)}`,
 		`Generated random number: ${randomNumber}`,
 		`Primary policy expected by the workflow rule: ${policy}`,
+		"Workflow rule: random numbers 1 to 80 select OPTIMIZATION; random numbers 81 to 100 select CREATIVITY/EXPLORATION.",
 		"In DIRECTIVE.md, ALWAYS include both complete policies (OPTIMIZATION and CREATIVITY/EXPLORATION).",
 		"Use the random number only to mark the active primary policy in the Selected Policy line.",
 		"Generate DIRECTIVE.md, LEARNING.md, CRITERIA.md, DIAGNOSIS.md, METRICS.md, and BACKLOG.md according to the system contract.",
@@ -277,13 +280,17 @@ export function buildDevelopmentUserPrompt(options: {
 	loopNumber: number;
 	requestedLoops: number;
 	randomNumber: number;
+	directivePolicy?: DirectivePolicy;
 }): string {
-	const { workspace, loopNumber, requestedLoops, randomNumber } = options;
+	const { workspace, loopNumber, requestedLoops, randomNumber, directivePolicy } = options;
 	const rp = workspace.relativePaths;
 	return [
 		"Current stage: idea development for RESPONSE.md.",
 		`Current loop: ${loopNumber}/${requestedLoops}`,
 		`This loop's random number: ${randomNumber}`,
+		"The loop random number is only a contextual seed for prioritization/variety, not a policy selector.",
+		directivePolicy ? `Immutable directive policy from DIRECTIVE.md/run manifest: ${directivePolicy}` : undefined,
+		"If RESPONSE.md includes a Policy line, it must use the immutable directive policy above and must not derive policy from this loop's random number or from prior loop prose.",
 		"Read these files before responding:",
 		`- ${rp.idea}`,
 		`- ${rp.directive}`,
@@ -294,7 +301,7 @@ export function buildDevelopmentUserPrompt(options: {
 		`- ${rp.backlog}`,
 		"Respond objectively, comparably, evidence-oriented, and without unnecessary redundancies.",
 		"Return only the complete content of RESPONSE.md.",
-	].join("\n");
+	].filter(Boolean).join("\n");
 }
 
 export function buildEvaluateLearningUserPrompt(options: {

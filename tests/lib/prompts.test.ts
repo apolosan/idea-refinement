@@ -66,6 +66,8 @@ export async function run(): Promise<void> {
 	assert.match(DEVELOPMENT_SYSTEM_PROMPT, /source ledger|evidence ledger/i);
 	assert.match(DEVELOPMENT_SYSTEM_PROMPT, /scope touched, regression surface, and validation burden/i);
 	assert.match(DEVELOPMENT_SYSTEM_PROMPT, /Most loops should rely on read only/i);
+	assert.match(DEVELOPMENT_SYSTEM_PROMPT, /must not declare a new loop policy/i);
+	assert.match(DEVELOPMENT_SYSTEM_PROMPT, /previous loop's random number/i);
 	console.log("✓ DEVELOPMENT_SYSTEM_PROMPT contains required elements");
 
 	assert.match(REPORT_SYSTEM_PROMPT, /Investigation Report/i);
@@ -88,14 +90,34 @@ export async function run(): Promise<void> {
 	const initialPrompt = buildInitialArtifactsUserPrompt({ cwd: "/test", workspace: mockWorkspace, randomNumber: 42, policy: "OPTIMIZATION" });
 	assert.match(initialPrompt, /42/);
 	assert.match(initialPrompt, /OPTIMIZATION/);
+	assert.match(initialPrompt, /1 to 80 select OPTIMIZATION/);
+	assert.match(initialPrompt, /81 to 100 select CREATIVITY\/EXPLORATION/);
 	assert.match(initialPrompt, /IDEA\.md/);
 	console.log("✓ buildInitialArtifactsUserPrompt builds correctly");
 
-	const devPrompt = buildDevelopmentUserPrompt({ cwd: "/test", workspace: mockWorkspace, loopNumber: 1, requestedLoops: 3, randomNumber: 7 });
+	const boundaryOptimizationPrompt = buildInitialArtifactsUserPrompt({ cwd: "/test", workspace: mockWorkspace, randomNumber: 80, policy: "OPTIMIZATION" });
+	assert.match(boundaryOptimizationPrompt, /Generated random number: 80/);
+	assert.match(boundaryOptimizationPrompt, /Primary policy expected by the workflow rule: OPTIMIZATION/);
+
+	const boundaryCreativityPrompt = buildInitialArtifactsUserPrompt({ cwd: "/test", workspace: mockWorkspace, randomNumber: 81, policy: "CREATIVITY/EXPLORATION" });
+	assert.match(boundaryCreativityPrompt, /Generated random number: 81/);
+	assert.match(boundaryCreativityPrompt, /Primary policy expected by the workflow rule: CREATIVITY\/EXPLORATION/);
+	console.log("✓ buildInitialArtifactsUserPrompt preserves directive policy boundaries");
+
+	const devPrompt = buildDevelopmentUserPrompt({ cwd: "/test", workspace: mockWorkspace, loopNumber: 1, requestedLoops: 3, randomNumber: 7, directivePolicy: "OPTIMIZATION" });
 	assert.match(devPrompt, /1\/3/);
 	assert.match(devPrompt, /7/);
+	assert.match(devPrompt, /contextual seed/);
+	assert.match(devPrompt, /Immutable directive policy.*OPTIMIZATION/);
+	assert.match(devPrompt, /must not derive policy from this loop's random number/);
 	assert.match(devPrompt, /DIRECTIVE\.md/);
 	console.log("✓ buildDevelopmentUserPrompt builds correctly");
+
+	const loopBoundaryPrompt = buildDevelopmentUserPrompt({ cwd: "/test", workspace: mockWorkspace, loopNumber: 6, requestedLoops: 20, randomNumber: 68, directivePolicy: "OPTIMIZATION" });
+	assert.match(loopBoundaryPrompt, /This loop's random number: 68/);
+	assert.match(loopBoundaryPrompt, /Immutable directive policy.*OPTIMIZATION/);
+	assert.doesNotMatch(loopBoundaryPrompt, /68.*CREATIVITY\/EXPLORATION/);
+	console.log("✓ buildDevelopmentUserPrompt prevents loop random policy inversion");
 
 	const reportPrompt = buildReportUserPrompt({ cwd: "/test", workspace: mockWorkspace, requestedLoops: 5, completedLoops: 5 });
 	assert.match(reportPrompt, /5\/5/);
