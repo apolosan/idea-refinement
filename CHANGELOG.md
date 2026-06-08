@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.5 - 2026-06-08
+
+### Fixed
+- Evaluate+learning retries now detect markerless meta-commentary responses and switch to a stricter output-only retry prompt, preventing failures where FEEDBACK.md, LEARNING.md, and BACKLOG.md are all missing after the agent explains the marker contract instead of emitting it.
+- Added regression coverage for markerless evaluate+learning output so the workflow preserves the raw failed attempt and recovers on the next attempt.
+
 ## 1.12.4 - 2026-06-08
 
 ### Fixed

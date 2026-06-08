@@ -10,15 +10,15 @@ While it is designed to refine raw ideas into actionable plans, it works just as
 
 A practical note for users: this procedure is intentionally methodical, so it can take a while depending on the number of loops and the complexity of the subject. It is worth approaching it with a bit of patience — the extension is not trying to answer quickly, but to answer better.
 
-## What's New in 1.12.4
+## What's New in 1.12.5
 
-Release **1.12.4** republishes the package documentation so npm and GitHub show the current 1.12.x release notes instead of the stale 1.11.0 README.
+Release **1.12.5** hardens evaluate+learning retries when the subprocess returns markerless meta-commentary instead of the required artifact files.
 
 Highlights:
 
-- **Published README correction**: The package README now advertises the current 1.12.x line when rendered from npm.
-- **Directive policy consistency**: Includes the 1.12.3 prompt fix that keeps loop random numbers as contextual seeds, while policy remains tied to `DIRECTIVE.md` and the run manifest.
-- **Recent recovery hardening**: Includes split-line marker canonicalization and safer subprocess loop handling from the 1.12.x line, reducing false failures in reasoning-heavy or tool-active runs.
+- **Markerless retry recovery**: When evaluate+learning returns prose such as “I see...” with zero `<<<BEGIN FILE: ...>>>` markers, the retry switches to a stricter output-only prompt for `FEEDBACK.md`, `LEARNING.md`, and `BACKLOG.md`.
+- **Raw attempt preservation**: Failed markerless evaluate attempts are still saved for diagnosis before the workflow retries.
+- **Regression coverage**: Tests now reproduce the missing-marker failure and verify recovery on the next attempt.
 
 See `CHANGELOG.md` for full history.
 

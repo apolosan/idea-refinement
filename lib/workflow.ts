@@ -135,6 +135,12 @@ function isRetryableEvaluateValidationError(error: unknown): error is Error {
 		|| /Missing or invalid Overall score in FEEDBACK\.md/.test(message);
 }
 
+function isMarkerlessEvaluateOutputError(error: unknown): boolean {
+	return error instanceof Error
+		&& /Missing marked section/.test(error.message)
+		&& /0 begin marker\(s\), 0 end marker\(s\)/.test(error.message);
+}
+
 async function fileExists(filePath: string): Promise<boolean> {
 	try {
 		await fs.access(filePath);
@@ -774,7 +780,7 @@ async function runLoop(options: {
 				systemPrompt: EVALUATE_LEARNING_SYSTEM_PROMPT,
 				userPrompt: attempt === 1
 					? baseEvaluatePrompt
-					: `${baseEvaluatePrompt}\n\n${buildEvaluateOutputReinforcement(lastEvaluateParseError!.message)}`,
+					: buildEvaluateRetryPrompt(baseEvaluatePrompt, lastEvaluateParseError!),
 				manifest,
 				manifestPath: workspace.rootFiles.manifest,
 				onStatus,
@@ -921,6 +927,35 @@ function buildEvaluateOutputReinforcement(errorMessage: string): string {
 		"Each BEGIN marker must be a single line, e.g. <<<BEGIN FILE: FEEDBACK.md>>> — never put the filename on the line after <<<BEGIN FILE:",
 		"Each END marker must be <<<END FILE: <same bare filename>>>.",
 		"Include a plain-text line exactly matching Overall score: NN/100 (integer 1-100, not wrapped in bold/backticks).",
+	].join("\n");
+}
+
+function buildEvaluateRetryPrompt(baseEvaluatePrompt: string, error: Error): string {
+	if (!isMarkerlessEvaluateOutputError(error)) {
+		return `${baseEvaluatePrompt}\n\n${buildEvaluateOutputReinforcement(error.message)}`;
+	}
+
+	return [
+		"Your previous evaluate+learning response contained no file markers and was rejected.",
+		"Do not explain tool restrictions, protected paths, parser rules, or what you are about to do.",
+		"Do not apologize and do not write any prose outside the three marked files.",
+		"Use the already provided project context and return ONLY this exact three-file payload shape:",
+		"",
+		"<<<BEGIN FILE: FEEDBACK.md>>>",
+		"# Feedback",
+		"Process Rigor score: NN/100",
+		"Material Result score: NN/100",
+		"Overall score: NN/100",
+		"...full evaluation content...",
+		"<<<END FILE: FEEDBACK.md>>>",
+		"<<<BEGIN FILE: LEARNING.md>>>",
+		"...updated operational learning...",
+		"<<<END FILE: LEARNING.md>>>",
+		"<<<BEGIN FILE: BACKLOG.md>>>",
+		"...updated prioritized backlog...",
+		"<<<END FILE: BACKLOG.md>>>",
+		"",
+		baseEvaluatePrompt,
 	].join("\n");
 }
 async function runFinalStages(options: {
