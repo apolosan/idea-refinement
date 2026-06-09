@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.6 - 2026-06-08
+
+### Fixed
+- Evaluate+learning retries can now recover the final `BACKLOG.md` section when the subprocess emits a complete body but omits the trailing `<<<END FILE: BACKLOG.md>>>` marker, preventing failures with diagnostics such as `3 begin marker(s), 2 end marker(s)`.
+- Added regression coverage for unclosed final artifact recovery while preserving strict complete-marker validation by default.
+
 ## 1.12.5 - 2026-06-08
 
 ### Fixed

@@ -10,15 +10,15 @@ While it is designed to refine raw ideas into actionable plans, it works just as
 
 A practical note for users: this procedure is intentionally methodical, so it can take a while depending on the number of loops and the complexity of the subject. It is worth approaching it with a bit of patience — the extension is not trying to answer quickly, but to answer better.
 
-## What's New in 1.12.5
+## What's New in 1.12.6
 
-Release **1.12.5** hardens evaluate+learning retries when the subprocess returns markerless meta-commentary instead of the required artifact files.
+Release **1.12.6** hardens evaluate+learning recovery when the subprocess produces a complete final `BACKLOG.md` body but omits its closing marker.
 
 Highlights:
 
-- **Markerless retry recovery**: When evaluate+learning returns prose such as “I see...” with zero `<<<BEGIN FILE: ...>>>` markers, the retry switches to a stricter output-only prompt for `FEEDBACK.md`, `LEARNING.md`, and `BACKLOG.md`.
-- **Raw attempt preservation**: Failed markerless evaluate attempts are still saved for diagnosis before the workflow retries.
-- **Regression coverage**: Tests now reproduce the missing-marker failure and verify recovery on the next attempt.
+- **Unclosed final artifact recovery**: Evaluate+learning retries can recover `BACKLOG.md` when it is the final marked artifact and only the trailing `<<<END FILE: BACKLOG.md>>>` marker is missing.
+- **Strict first-pass validation**: Normal success validation still requires complete markers; the relaxed extraction path is only enabled during retry handling.
+- **Regression coverage**: Tests now reproduce the `3 begin marker(s), 2 end marker(s)` failure shape and verify explicit recovery.
 
 See `CHANGELOG.md` for full history.
 

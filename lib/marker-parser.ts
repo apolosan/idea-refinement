@@ -5,6 +5,11 @@ export interface ExtractMarkedSectionsOptions {
 	 * Production success paths should keep this false.
 	 */
 	allowSequentialBegins?: boolean;
+	/**
+	 * Recovery mode for the final expected artifact when the model produced a complete
+	 * BEGIN marker but omitted the trailing END marker before terminating.
+	 */
+	allowUnclosedFinalSection?: boolean;
 }
 
 function escapeRegExp(value: string): string {
@@ -127,6 +132,25 @@ function tryExtractSectionSequentialBegins(normalized: string, fileName: string)
 	return null;
 }
 
+function tryExtractUnclosedFinalSection(normalized: string, fileName: string): string | null {
+	const expected = fileName.trim().toLowerCase();
+	if (!expected) return null;
+
+	const beginRe = /<<<BEGIN FILE:\s*(.+?)>>>/g;
+	let lastExpectedBegin: RegExpExecArray | null = null;
+	let m: RegExpExecArray | null;
+	while ((m = beginRe.exec(normalized)) !== null) {
+		const basename = markerLabelBasename(m[1] ?? "").toLowerCase();
+		if (basename === expected) lastExpectedBegin = m;
+	}
+	if (!lastExpectedBegin) return null;
+
+	const bodyStart = lastExpectedBegin.index + lastExpectedBegin[0].length;
+	const body = normalized.slice(bodyStart).trim();
+	if (!body || /<<<BEGIN FILE:/i.test(body)) return null;
+	return body.replace(new RegExp(`\\s*<<<END FILE:\\s*${escapeRegExp(fileName)}>>>\\s*$`, "i"), "").trim();
+}
+
 /**
  * Validate that each extracted section has minimum content (10 non-whitespace chars).
  */
@@ -185,6 +209,13 @@ function tryExtractSection(normalized: string, fileName: string, options: Extrac
 		let sequential = tryExtractSectionSequentialBegins(normalized, fileName);
 		if (sequential === null && stripped !== normalized) sequential = tryExtractSectionSequentialBegins(stripped, fileName);
 		if (sequential !== null) return sequential;
+	}
+
+	// Strategy 6: opt-in recovery for the final artifact when only its closing marker is missing.
+	if (options.allowUnclosedFinalSection) {
+		let unclosedFinal = tryExtractUnclosedFinalSection(normalized, fileName);
+		if (unclosedFinal === null && stripped !== normalized) unclosedFinal = tryExtractUnclosedFinalSection(stripped, fileName);
+		if (unclosedFinal !== null) return unclosedFinal;
 	}
 
 	return null;

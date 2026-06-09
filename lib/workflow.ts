@@ -751,6 +751,14 @@ async function runLoop(options: {
 			throw new Error("Missing or invalid Overall score in FEEDBACK.md");
 		}
 	};
+	const extractEvaluateLearningSections = (text: string, allowUnclosedFinalSection: boolean): Record<string, string> => {
+		const sections = extractMarkedSections(text, [...EVALUATE_REQUIRED_FILES], { allowUnclosedFinalSection });
+		const score = extractOverallScore(sections["FEEDBACK.md"] ?? "");
+		if (typeof score !== "number") {
+			throw new Error("Missing or invalid Overall score in FEEDBACK.md");
+		}
+		return sections;
+	};
 	let evaluateLearningResult: StageExecutionResult | undefined;
 	let evalLearnSections: Record<string, string> | undefined;
 	let lastEvaluateParseError: Error | undefined;
@@ -796,10 +804,10 @@ async function runLoop(options: {
 					}
 				},
 				resultValidator: (result) => {
-					validateEvaluateLearningText(result.text);
+					extractEvaluateLearningSections(result.text, attempt > 1);
 				},
 				persistResult: async (result) => {
-					const parsedSections = extractMarkedSections(result.text, [...EVALUATE_REQUIRED_FILES]);
+					const parsedSections = extractEvaluateLearningSections(result.text, attempt > 1);
 					await writeMarkdownFile(workspace.rootFiles.feedback, parsedSections["FEEDBACK.md"]);
 					await writeMarkdownFile(path.join(loopDir, "FEEDBACK.md"), parsedSections["FEEDBACK.md"]);
 					await writeMarkdownFile(workspace.rootFiles.learning, parsedSections["LEARNING.md"]);

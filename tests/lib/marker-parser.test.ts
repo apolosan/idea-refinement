@@ -211,6 +211,32 @@ Backlog body with enough non-whitespace characters here.`;
 	assert.ok(beginOnlyBootstrap["BACKLOG.md"].includes("Backlog body"));
 	console.log("✓ extractMarkedSections rejects missing END markers unless recovery mode is enabled");
 
+	const unclosedFinalPayload = `<<<BEGIN FILE: FEEDBACK.md>>>
+# Feedback
+Process Rigor score: 60/100
+Material Result score: 70/100
+Overall score: 66/100
+<<<END FILE: FEEDBACK.md>>>
+<<<BEGIN FILE: LEARNING.md>>>
+Learning body with enough non-whitespace characters here.
+<<<END FILE: LEARNING.md>>>
+<<<BEGIN FILE: BACKLOG.md>>>
+# BACKLOG.md (updated Loop 2/30)
+
+## BL-001: Select the eepsite service
+Backlog body with enough non-whitespace characters here.`;
+	assert.throws(
+		() => extractMarkedSections(unclosedFinalPayload, ["FEEDBACK.md", "LEARNING.md", "BACKLOG.md"]),
+		/Missing marked section\(s\) for: BACKLOG\.md/,
+	);
+	const recoveredUnclosedFinal = extractMarkedSections(
+		unclosedFinalPayload,
+		["FEEDBACK.md", "LEARNING.md", "BACKLOG.md"],
+		{ allowUnclosedFinalSection: true },
+	);
+	assert.ok(recoveredUnclosedFinal["BACKLOG.md"].includes("BL-001"));
+	console.log("✓ extractMarkedSections can recover an unclosed final section when explicitly allowed");
+
 	// Error message includes diagnostic info
 	try {
 		extractMarkedSections("Some random text without markers", ["DIRECTIVE.md"]);
