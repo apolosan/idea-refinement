@@ -59,7 +59,7 @@ Use `-l` para instalar só no projeto atual. Para atualizar: `pi update --extens
 | `/idea-refine-stop` | Encerra a execução. Ela pode ser retomada |
 | `/idea-refine-status` | Só no Claude Code: mostra o andamento em texto |
 
-No Pi, `Ctrl+Alt+P` pausa e `Ctrl+Alt+X` encerra.
+No Pi, use `Ctrl+Alt+P` para pausar e `Ctrl+Alt+X` para encerrar: o Pi segura os comandos digitados até a execução terminar.
 
 No Claude Code, a execução segue em segundo plano e você pode continuar trabalhando. Ao sair, o Claude Code pergunta se deve encerrá-la; uma execução encerrada pode ser retomada. Se outro plugin ocupar um nome curto, use o nome completo, como `/idea-refinement:idea-refine`.
 
