@@ -18,6 +18,10 @@ function validateRequiredHeadings(text: string, requiredHeadings: readonly strin
 	};
 }
 
+export function validateMediaArtifact(text: string, language: Language): FinalArtifactValidationResult {
+	return validateRequiredHeadings(text, messages(language).artifacts.mediaHeadings);
+}
+
 export function validateReportArtifact(text: string, language: Language = DEFAULT_LANGUAGE): FinalArtifactValidationResult {
 	return validateRequiredHeadings(text, messages(language).artifacts.reportHeadings);
 }

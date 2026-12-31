@@ -1,3 +1,4 @@
+import type { Attachment } from "./media.ts";
 import type { Language } from "./i18n.ts";
 
 export const IDEA_REFINEMENT_DIR_NAME = "idea_refinement";
@@ -295,6 +296,8 @@ export interface WorkflowManifest {
 	rawAttemptPaths: WorkflowRawAttemptPaths;
 	/** Present only when the idea has attachments. */
 	media?: StageRecord;
+	/** Copies of the user's files; `path` is relative to the project. */
+	attachments?: Attachment[];
 	bootstrap: StageRecord;
 	report: StageRecord;
 	checklist: StageRecord;

@@ -29,6 +29,7 @@ You only collect the input and start the runner. **Never refine the idea yoursel
    node --experimental-strip-types --no-warnings "${CLAUDE_PLUGIN_ROOT}/cli.ts" run --cwd "${CLAUDE_PROJECT_DIR}" --idea-file docs/idea_refinement/.input/idea.md --loops <N> --lang <LANG> --effort "${CLAUDE_EFFORT}" --fallback-models "${user_config.fallback_models}" --model "<exact model ID of this session>"
    ```
 
+   If it stops at once saying that a file was not found, ask the user whether to go on without it, and only then add `--ignore-missing`.
    Use the exact model ID stated in your environment information. If you do not know it, omit `--model`; never guess.
 7. Tell the user it started, that a panel above the prompt shows the progress, that `/idea-refine-status` shows the same at any time, and that `/idea-refine-pause` and `/idea-refine-stop` control it. Leaving Claude Code ends the run; `/idea-refine-resume` continues it. Then end your turn. Do not poll.
 8. When the task ends:

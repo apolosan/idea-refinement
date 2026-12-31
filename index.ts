@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@m
 import type { Tone } from "./plugins/idea-refinement/lib/bars.ts";
 import { configFromEnv } from "./plugins/idea-refinement/lib/config.ts";
 import { LANGUAGES, messages, suggestLanguage, type Language, type Messages } from "./plugins/idea-refinement/lib/i18n.ts";
+import { findAttachments, type Attachment } from "./plugins/idea-refinement/lib/media.ts";
 import { posixJobControlSupported, shouldUseUnicode } from "./plugins/idea-refinement/lib/platform-support.ts";
 import { progressSummary, renderProgress } from "./plugins/idea-refinement/lib/progress-view.ts";
 import { runSession, type RunPresenter } from "./plugins/idea-refinement/lib/run-session.ts";
@@ -99,8 +100,14 @@ function getCurrentThinkingLevel(pi: ExtensionAPI): string | undefined {
 
 /** Model settings of the session, passed on to every stage. */
 function sessionModel(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
-	const { provider, id } = ctx.model!;
+	const { provider, id, api, input } = ctx.model!;
 	return {
+		mediaSupport: {
+			image: input?.includes("image") ?? true,
+			pdf: false,
+			// Pi has no audio or video type: artifact-guard.ts adds the file to Google's own request format.
+			audioVideo: (api === "google-generative-ai" || api === "google-vertex") && /gemini/i.test(id),
+		},
 		modelPattern: `${provider}/${id}`,
 		thinkingLevel: getCurrentThinkingLevel(pi),
 		loadExtensions: ctx.modelRegistry?.getRegisteredProviderIds?.().includes(provider) ?? false,
@@ -182,6 +189,16 @@ export function createIdeaRefinementExtension(deps: IdeaRefinementExtensionDeps 
 			handler: withRunLock("idea-refine", async (args, ctx) => {
 				const idea = await collectIdea(args, ctx, ui);
 				if (!idea) return ctx.ui.notify(ui.host.noIdea, "info");
+				let attachments: Attachment[];
+				try {
+					const found = await findAttachments(idea, ctx.cwd, ui);
+					attachments = found.attachments;
+					if (found.missing.length > 0 && !await ctx.ui.confirm?.(found.missing.map(ui.media.missing).join("\n"), ui.media.continueWithout)) {
+						return ctx.ui.notify(found.missing.map(ui.media.missing).join("\n"), "warning");
+					}
+				} catch (error) {
+					return ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				}
 				const language = config.language ?? await collectLanguage(ctx, uiLanguage);
 				if (!language) return ctx.ui.notify(ui.host.noLanguage, "info");
 				const t = messages(language);
@@ -208,6 +225,7 @@ export function createIdeaRefinementExtension(deps: IdeaRefinementExtensionDeps 
 						idea,
 						loops,
 						language,
+						attachments,
 						fallbackModels: config.fallbackModels,
 						...sessionModel(pi, ctx),
 						...hooks,

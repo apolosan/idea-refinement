@@ -10,6 +10,7 @@ import {
 	PROTECTED_ROOTS_ENV,
 	resolveTargetPath,
 } from "./plugins/idea-refinement/lib/path-guards.ts";
+import { INLINE_MEDIA_ENV } from "./plugins/idea-refinement/lib/media.ts";
 import { terminalStateCache } from "./plugins/idea-refinement/lib/terminal-state-cache.ts";
 
 const SUBPROCESS_ALLOWED_TOOLS = ["read", "bash", "edit"];
@@ -172,6 +173,22 @@ export default function artifactGuardExtension(pi: ExtensionAPI) {
 	pi.on("session_start", async () => {
 		pi.setActiveTools(SUBPROCESS_ALLOWED_TOOLS);
 	});
+
+	const inlineMedia = process.env[INLINE_MEDIA_ENV];
+	if (inlineMedia) {
+		const parts = (JSON.parse(inlineMedia) as Array<{ path: string; mimeType: string }>)
+			.map(({ path: file, mimeType }) => ({ inlineData: { mimeType, data: readFileSync(file).toString("base64") } }));
+		pi.on("before_provider_request", async ({ payload }) => {
+			const target = (payload as { contents?: Array<{ parts?: unknown[] }> }).contents?.[0]?.parts;
+			if (!Array.isArray(target)) {
+				// Without the files the model would describe something it never received.
+				console.error("[idea-refinement] This provider's request format does not accept audio or video.");
+				process.exit(1);
+			}
+			target.push(...parts);
+			return payload;
+		});
+	}
 
 	pi.on("tool_call", async (event: ToolCallEvent<string>, ctx: { cwd: string }) => {
 		if (isToolCallEventType("write", event)) {

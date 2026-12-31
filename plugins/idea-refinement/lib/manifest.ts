@@ -1,3 +1,4 @@
+import type { MediaKind } from "./media.ts";
 import { promises as fs } from "node:fs";
 import { DEFAULT_LANGUAGE, parseLanguage, type Language } from "./i18n.ts";
 import type { CallWorkspace } from "./path-utils.ts";
@@ -572,6 +573,13 @@ function normalizeManifest(raw: unknown, sourcePath: string): WorkflowManifest {
 			lastValidatorCheckScore: auxiliaryFilesRecord.lastValidatorCheckScore === undefined ? undefined : ensureNumberInRange(auxiliaryFilesRecord.lastValidatorCheckScore, "auxiliaryFiles.lastValidatorCheckScore", sourcePath, 0, 85),
 		},
 		rawAttemptPaths: normalizeWorkflowRawAttemptPaths(root.rawAttemptPaths, "rawAttemptPaths", sourcePath),
+		media: root.media === undefined ? undefined : normalizeStageRecord(root.media, "media", sourcePath, "media"),
+		attachments: Array.isArray(root.attachments) ? root.attachments.filter(isObject).map((item) => ({
+			path: ensureString(item.path, "attachments.path", sourcePath),
+			name: ensureString(item.name, "attachments.name", sourcePath),
+			kind: ensureString(item.kind, "attachments.kind", sourcePath) as MediaKind,
+			mimeType: ensureString(item.mimeType, "attachments.mimeType", sourcePath),
+		})) : undefined,
 		bootstrap: normalizeStageRecord(root.bootstrap, "bootstrap", sourcePath, "bootstrap"),
 		report: normalizeStageRecord(root.report, "report", sourcePath, "report"),
 		checklist: normalizeStageRecord(root.checklist, "checklist", sourcePath, "checklist"),

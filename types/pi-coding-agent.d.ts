@@ -40,6 +40,8 @@ declare module "@mariozechner/pi-coding-agent" {
 	export interface ExtensionCommandContext extends ExtensionContext {}
 
 	export interface ExtensionAPI {
+		/** The returned payload replaces the original one. */
+		on(event: "before_provider_request", handler: (event: { payload: unknown }) => Promise<unknown>): void;
 		registerCommand(
 			name: string,
 			handler: {

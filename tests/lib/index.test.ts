@@ -197,7 +197,7 @@ export async function run(): Promise<void> {
 			},
 			runResponseValidatorCheck: async () => {},
 		};
-		const previous = { ...process.env };
+		const previous = process.env.IDEA_REFINEMENT_LANGUAGE;
 		process.env.IDEA_REFINEMENT_LANGUAGE = "ask";
 		process.env.IDEA_REFINEMENT_FALLBACK_MODELS = "a/one, b/two";
 		try {
@@ -212,7 +212,8 @@ export async function run(): Promise<void> {
 			assert.equal(capturedInput.loadExtensions, true);
 			assert.ok(notifications.some((entry) => entry.message === messages("pt-BR").host.completed("docs/idea_refinement/artifacts_call_01", 70)));
 		} finally {
-			process.env = previous;
+			process.env.IDEA_REFINEMENT_LANGUAGE = previous;
+			delete process.env.IDEA_REFINEMENT_FALLBACK_MODELS;
 		}
 		console.log("✓ idea-refine uses the chosen language, the fallback list and extension-registered providers");
 	});

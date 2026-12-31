@@ -27,6 +27,7 @@ import { run as runClaudeBackendTests } from "./lib/claude-backend.test.ts";
 import { run as runCliTests } from "./lib/cli.test.ts";
 import { run as runFallbackTests } from "./lib/fallback.test.ts";
 import { run as runI18nTests } from "./lib/i18n.test.ts";
+import { run as runMediaTests } from "./lib/media.test.ts";
 import { run as runProgressViewTests } from "./lib/progress-view.test.ts";
 
 // Results must not depend on the locale of the machine that runs the tests.
@@ -63,6 +64,7 @@ async function run(): Promise<void> {
 		{ name: "cli", run: runCliTests },
 		{ name: "fallback", run: runFallbackTests },
 		{ name: "i18n", run: runI18nTests },
+		{ name: "media", run: runMediaTests },
 		{ name: "progress-view", run: runProgressViewTests },
 	];
 

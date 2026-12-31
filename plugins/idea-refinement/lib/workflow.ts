@@ -2,15 +2,17 @@ import path from "node:path";
 import { promises as fs } from "node:fs";
 import { WorkflowError, type WorkflowErrorCode } from "./errors.ts";
 import { classifyFailure, createModelPolicy, nextFallback, type ModelPolicy } from "./fallback.ts";
-import { validateChecklistArtifact, validateReportArtifact, type FinalArtifactValidationResult } from "./final-artifact-validator.ts";
+import { validateChecklistArtifact, validateMediaArtifact, validateReportArtifact, type FinalArtifactValidationResult } from "./final-artifact-validator.ts";
 import { DEFAULT_LANGUAGE, isWrongLanguage, messages, type Language, type Messages } from "./i18n.ts";
 import { extractMarkedSections } from "./marker-parser.ts";
+import { assertMediaSupported, INLINE_MEDIA_ENV, prepareMedia, type Attachment, type MediaSupport } from "./media.ts";
 import { generateRandomNumber } from "./number-generator.ts";
 import { atomicWriteTextFile, copyTextFileAtomic, writeMarkdownFile } from "./io.ts";
 import {
 	createCarriedForwardLoopEntry,
 	createInitialManifest,
 	createLoopEntry,
+	createStageRecord,
 	markStageCarriedForward,
 	markStageFailure,
 	markStagePending,
@@ -27,11 +29,14 @@ import {
 	buildDevelopmentUserPrompt,
 	buildEvaluateLearningUserPrompt,
 	buildInitialArtifactsUserPrompt,
+	buildMediaPromptContext,
+	buildMediaUserPrompt,
 	buildReportUserPrompt,
 	checklistSystemPrompt,
 	developmentSystemPrompt,
 	evaluateLearningSystemPrompt,
 	initialArtifactsSystemPrompt,
+	mediaSystemPrompt,
 	reportSystemPrompt,
 	WORKFLOW_ASSUMPTIONS,
 	type PromptProfile,
@@ -66,6 +71,8 @@ interface WorkflowInputBase {
 	runtimeControl?: WorkflowRuntimeControl;
 	/** Agent CLI to run; Pi when absent. */
 	invocation?: StageInvocation;
+	/** What the session model takes; decides how attachments are converted. */
+	mediaSupport?: MediaSupport;
 	/** Waits before retrying a temporary provider error. */
 	retryDelaysMs?: readonly number[];
 }
@@ -74,6 +81,7 @@ export interface WorkflowRunInput extends WorkflowInputBase {
 	idea: string;
 	loops: number;
 	language?: Language;
+	attachments?: Attachment[];
 }
 
 export interface WorkflowRunResult {
@@ -135,7 +143,7 @@ function resolveSourceCallDir(cwd: string, sourceCallSpecifier: string, t: Messa
 	return resolved;
 }
 
-function isSuccessfulOrCarriedForwardStage(status: StageRecord["status"]): boolean {
+function isSuccessfulOrCarriedForwardStage(status: StageRecord["status"] | undefined): boolean {
 	return status === "success" || status === "carried_forward";
 }
 
@@ -443,7 +451,8 @@ async function runManagedStage(ctx: RunContext, spec: StageSpec): Promise<StageE
 
 	try {
 		let result = await runStageWithFallback(ctx, spec, spec.userPrompt);
-		for (let attempt = 1; isWrongLanguage(result.text, manifest.language); attempt += 1) {
+		// MEDIA.md is exempt: it may quote long passages in the language of the file.
+		for (let attempt = 1; stageName !== "media" && isWrongLanguage(result.text, manifest.language); attempt += 1) {
 			if (attempt > LANGUAGE_MAX_RETRIES) throw new WorkflowError("wrong_language", t.errors.wrongLanguage(t.languageName));
 			const message = t.progress.languageRetry(attempt, LANGUAGE_MAX_RETRIES);
 			ctx.onStatus?.(message);
@@ -761,13 +770,67 @@ function buildEvaluateRetryPrompt(basePrompt: string, error: StageValidationErro
 	].join("\n");
 }
 
+const DEFAULT_MEDIA_SUPPORT: MediaSupport = { image: true, pdf: true, audioVideo: false };
+
+/** Copies the attachments, describes them once in MEDIA.md, and points every later prompt to it. */
+async function runMediaStage(ctx: RunContext, attachments: Attachment[], support: MediaSupport): Promise<void> {
+	const { cwd, workspace, manifest, policy } = ctx;
+	const t = messages(manifest.language);
+	const progress = (message: string, type: "stage_progress" | "fallback") => {
+		ctx.onStatus?.(message);
+		emit(ctx, { type, stageName: "media", message });
+	};
+	const record = manifest.media = createStageRecord(
+		"media",
+		toProjectRelativePath(cwd, path.join(workspace.logsDir, "media.jsonl")),
+		toProjectRelativePath(cwd, path.join(workspace.logsDir, "media.stderr.log")),
+	);
+	const prepared = await prepareMedia({
+		attachments,
+		support,
+		mediaDir: path.join(workspace.callDir, "media"),
+		t,
+		onConvert: (name) => progress(t.media.converting(name), "stage_progress"),
+	}).catch((error) => {
+		markStageFailure(record, error);
+		throw error;
+	});
+	for (const warning of prepared.warnings) progress(warning, "fallback");
+	manifest.attachments = prepared.attachments.map((attachment) => ({ ...attachment, path: toProjectRelativePath(cwd, attachment.path) }));
+	const hasInline = prepared.inline.length > 0;
+	const { fallbackModels } = policy;
+	// Another model might ignore audio and video sent inline and make the content up.
+	if (hasInline) policy.fallbackModels = [];
+	try {
+		await runDocumentStage(ctx, {
+			record,
+			stageName: "media",
+			file: path.join(workspace.callDir, "MEDIA.md"),
+			systemPrompt: mediaSystemPrompt(promptProfile(ctx)),
+			userPrompt: buildMediaUserPrompt({ idea: workspace.rootFiles.idea, readable: prepared.readable, inline: prepared.inline.map(({ name }) => name) }),
+			statusMessage: t.progress.media(attachments.length),
+			validate: (text) => validateMediaArtifact(text, manifest.language),
+			env: hasInline ? { [INLINE_MEDIA_ENV]: JSON.stringify(prepared.inline.map(({ path: file, mimeType }) => ({ path: file, mimeType }))) } : undefined,
+		});
+	} finally {
+		policy.fallbackModels = fallbackModels;
+	}
+	addMediaContext(ctx);
+}
+
+function addMediaContext(ctx: RunContext): void {
+	const files = (ctx.manifest.attachments ?? []).map((attachment) => attachment.path);
+	ctx.promptContext.push(buildMediaPromptContext(`${ctx.relativeCallDir}/MEDIA.md`, files));
+}
+
 /** Stages from `startLoop` to the end, plus the success/failure bookkeeping shared by new and resumed runs. */
-async function executeStages(ctx: RunContext, options: { bootstrap: boolean; startLoop: number; initialScore?: number }): Promise<WorkflowRunResult> {
+async function executeStages(ctx: RunContext, options: { bootstrap: boolean; startLoop: number; initialScore?: number; attachments?: Attachment[]; mediaSupport?: MediaSupport }): Promise<WorkflowRunResult> {
 	const { cwd, workspace, manifest, loops, relativeCallDir } = ctx;
 	const { language } = manifest;
 	const t = messages(language);
 	let latestScore = options.initialScore;
 	try {
+		if (options.attachments?.length) await runMediaStage(ctx, options.attachments, options.mediaSupport ?? DEFAULT_MEDIA_SUPPORT);
 		if (options.bootstrap) {
 			manifest.initialRandomNumber = generateRandomNumber();
 			manifest.directivePolicy = determineDirectivePolicy(manifest.initialRandomNumber);
@@ -849,6 +912,26 @@ async function seedResumedWorkspace(options: {
 
 	const sourceIdeaPath = path.join(sourceCallDir, "IDEA.md");
 	await copyIfExists(sourceIdeaPath, workspace.rootFiles.idea);
+
+	const { media } = analysis.sourceManifest;
+	if (media && isSuccessfulOrCarriedForwardStage(media.status)) {
+		await fs.cp(path.join(sourceCallDir, "media"), path.join(workspace.callDir, "media"), { recursive: true });
+		await copyIfExists(path.join(sourceCallDir, "MEDIA.md"), path.join(workspace.callDir, "MEDIA.md"));
+		manifest.attachments = analysis.sourceManifest.attachments?.map((attachment) => ({
+			...attachment,
+			path: toProjectRelativePath(cwd, path.join(workspace.callDir, "media", path.basename(attachment.path))),
+		}));
+		manifest.media = createStageRecord("media", media.logPath, media.stderrPath);
+		markStageCarriedForward(manifest.media, {
+			sourceCallDir: analysis.sourceRelativeCallDir,
+			sourceCallId: analysis.sourceManifest.callId,
+			sourceStageName: "media",
+			sourceStatus: media.status,
+			sourceLogPath: media.logPath,
+			sourceStderrPath: media.stderrPath,
+			sourceStartedAt: media.startedAt,
+		});
+	}
 
 	const carriedForwardLoopNumbers: number[] = [];
 	manifest.resume = {
@@ -968,6 +1051,11 @@ export async function runIdeaRefinementResumeWorkflow(input: WorkflowResumeInput
 	if (finalLoopCount < analysis.lastConsistentLoop) {
 		throw new Error(t.errors.finalBelowConsistent(finalLoopCount, analysis.lastConsistentLoop));
 	}
+	// The source copies are the attachments again when their description never finished.
+	const attachments = isSuccessfulOrCarriedForwardStage(analysis.sourceManifest.media?.status)
+		? []
+		: (analysis.sourceManifest.attachments ?? []).map((attachment) => ({ ...attachment, path: path.join(analysis.sourceCallDir, "media", path.basename(attachment.path)) }));
+	await assertMediaSupported(attachments, input.mediaSupport ?? DEFAULT_MEDIA_SUPPORT, t);
 	const ctx = await createRunContext(input, finalLoopCount, language, [
 		...WORKFLOW_ASSUMPTIONS,
 		`Resume flow seeded from ${analysis.sourceRelativeCallDir}.`,
@@ -975,28 +1063,35 @@ export async function runIdeaRefinementResumeWorkflow(input: WorkflowResumeInput
 	]);
 	const resumeContextPath = await seedResumedWorkspace({ cwd, workspace: ctx.workspace, manifest: ctx.manifest, analysis, workaroundInstructions, finalLoopCount });
 	ctx.promptContext.push(buildResumePromptContext(analysis, workaroundInstructions, finalLoopCount, resumeContextPath));
+	if (ctx.manifest.media) addMediaContext(ctx);
 	await save(ctx);
 	emit(ctx, {
 		type: "workflow_started",
+		hasMedia: attachments.length > 0,
 		message: t.progress.resumeStarted(ctx.relativeCallDir, analysis.sourceRelativeCallDir),
-		carriedForward: analysis.canSkipBootstrap ? ["bootstrap"] : [],
+		carriedForward: [...(ctx.manifest.media ? ["media" as const] : []), ...(analysis.canSkipBootstrap ? ["bootstrap" as const] : [])],
 		score: analysis.lastConsistentScore,
 	});
 	const result = await executeStages(ctx, {
 		bootstrap: !analysis.canSkipBootstrap,
 		startLoop: analysis.recommendedStartLoop,
 		initialScore: analysis.lastConsistentScore,
+		attachments,
+		mediaSupport: input.mediaSupport,
 	});
 	return { ...result, resumeAnalysis: analysis };
 }
 
 export async function runIdeaRefinementWorkflow(input: WorkflowRunInput): Promise<WorkflowRunResult> {
-	const { idea, loops, language = DEFAULT_LANGUAGE, runtimeControl } = input;
+	const { idea, loops, language = DEFAULT_LANGUAGE, attachments = [], mediaSupport, runtimeControl } = input;
+	const t = messages(language);
 	assertValidLoopCount(loops, "requestedLoops", language);
 	runtimeControl?.ensureNotStopped();
+	await assertMediaSupported(attachments, mediaSupport ?? DEFAULT_MEDIA_SUPPORT, t);
 	const ctx = await createRunContext(input, loops, language, WORKFLOW_ASSUMPTIONS);
-	await writeMarkdownFile(ctx.workspace.rootFiles.idea, idea);
+	const attachmentList = attachments.length > 0 ? ["", `## ${t.artifacts.attachedFiles}`, ...attachments.map(({ name }) => `- ${name}`)] : [];
+	await writeMarkdownFile(ctx.workspace.rootFiles.idea, [idea, ...attachmentList].join("\n"));
 	await save(ctx);
-	emit(ctx, { type: "workflow_started", message: messages(language).progress.workflowStarted(ctx.relativeCallDir) });
-	return executeStages(ctx, { bootstrap: true, startLoop: 1 });
+	emit(ctx, { type: "workflow_started", hasMedia: attachments.length > 0, message: t.progress.workflowStarted(ctx.relativeCallDir) });
+	return executeStages(ctx, { bootstrap: true, startLoop: 1, attachments, mediaSupport });
 }

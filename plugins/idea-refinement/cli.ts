@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { claudeBackend } from "./lib/claude-backend.ts";
 import { parseConfig } from "./lib/config.ts";
 import { messages, parseLanguage, suggestLanguage, type Language } from "./lib/i18n.ts";
+import { findAttachments } from "./lib/media.ts";
 import { markStageFailure, readManifest, saveManifest } from "./lib/manifest.ts";
 import { posixJobControlSupported, shouldUseUnicode } from "./lib/platform-support.ts";
 import { computeProgress, formatDuration, renderProgress } from "./lib/progress-view.ts";
@@ -33,6 +34,7 @@ const OPTIONS = {
 	"effort": { type: "string" },
 	"fallback-models": { type: "string" },
 	"confirm-large": { type: "boolean" },
+	"ignore-missing": { type: "boolean" },
 } as const;
 
 export interface CliDeps {
@@ -201,8 +203,12 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
 				if (!language) throw new Error(t.cli.badOption("lang", values.lang!));
 				const loops = loopCount();
 				const idea = readInput(cwd, required("idea-file"), t.cli.emptyFile);
+				const { attachments, missing } = await findAttachments(idea, cwd, t);
+				if (missing.length > 0 && !values["ignore-missing"]) {
+					throw new Error([...missing.map(t.media.missing), t.cli.ignoreMissing].join("\n"));
+				}
 				await ensureFree();
-				return await execute({ cwd, language, loops, print, run: (hooks) => runIdeaRefinementWorkflow({ ...common, idea, loops, language, ...hooks }) });
+				return await execute({ cwd, language, loops, print, run: (hooks) => runIdeaRefinementWorkflow({ ...common, idea, loops, language, attachments, ...hooks }) });
 			}
 			case "analyze": {
 				await ensureFree();
