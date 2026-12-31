@@ -1,3 +1,4 @@
+import { LANGUAGES, messages, type Messages } from "./i18n.ts";
 import type { DirectivePolicy } from "./types.ts";
 
 export function parsePositiveInteger(input: string): number | undefined {
@@ -23,10 +24,6 @@ function parseScoreMatch(match: RegExpMatchArray | null): number | undefined {
 	return score;
 }
 
-function parseOverallScoreMatch(match: RegExpMatchArray | null): number | undefined {
-	return parseScoreMatch(match);
-}
-
 function defangText(text: string): { defanged: string; htmlStripped: string; normalized: string } {
 	const normalized = text.replace(/\r\n/g, "\n");
 	const htmlStripped = normalized.replace(/<[^>]{0,200}?>/gi, "");
@@ -39,21 +36,19 @@ function defangText(text: string): { defanged: string; htmlStripped: string; nor
  * Tolerates common LLM formatting drift (markdown emphasis, light HTML, markdown tables).
  */
 export function extractOverallScore(feedbackText: string): number | undefined {
+	return extractScore(feedbackText, "overall");
+}
+
+/** Labels of every supported language are always accepted, whatever language the run uses. */
+function extractScore(feedbackText: string, component: keyof Messages["artifacts"]["scores"]): number | undefined {
 	const { defanged, htmlStripped, normalized } = defangText(feedbackText);
-
-	const patterns: RegExp[] = [
-		/\bOverall score\s*:\s*(\d{1,3})\s*\/\s*100\b/i,
-		/\|\s*Overall score\s*\|\s*(\d{1,3})\s*\/\s*100\b/i,
-		/\bOverall score\s*=\s*(\d{1,3})\s*\/\s*100\b/i,
+	const label = `(?:${LANGUAGES.map((language) => messages(language).artifacts.scores[component]).join("|")})`;
+	const patterns = [
+		new RegExp(`\\b${label}\\s*:\\s*(\\d{1,3})\\s*\\/\\s*100\\b`, "i"),
+		new RegExp(`\\|\\s*${label}\\s*\\|\\s*(\\d{1,3})\\s*\\/\\s*100\\b`, "i"),
+		new RegExp(`\\b${label}\\s*=\\s*(\\d{1,3})\\s*\\/\\s*100\\b`, "i"),
 	];
-
-	for (const textCandidate of [defanged, htmlStripped, normalized]) {
-		for (const re of patterns) {
-			const parsed = parseOverallScoreMatch(textCandidate.match(re));
-			if (typeof parsed === "number") return parsed;
-		}
-	}
-	return undefined;
+	return firstMatchingScore([defanged, htmlStripped, normalized], patterns);
 }
 
 export interface ComponentScores {
@@ -63,18 +58,6 @@ export interface ComponentScores {
 	complete: boolean;
 }
 
-const PROCESS_RIGOR_PATTERNS: RegExp[] = [
-	/\bProcess Rigor score\s*:\s*(\d{1,3})\s*\/\s*100\b/i,
-	/\|\s*Process Rigor score\s*\|\s*(\d{1,3})\s*\/\s*100\b/i,
-	/\bProcess Rigor score\s*=\s*(\d{1,3})\s*\/\s*100\b/i,
-];
-
-const MATERIAL_RESULT_PATTERNS: RegExp[] = [
-	/\bMaterial Result score\s*:\s*(\d{1,3})\s*\/\s*100\b/i,
-	/\|\s*Material Result score\s*\|\s*(\d{1,3})\s*\/\s*100\b/i,
-	/\bMaterial Result score\s*=\s*(\d{1,3})\s*\/\s*100\b/i,
-];
-
 /**
  * F-02 fix: parses the three required score components (Process Rigor, Material Result, Overall)
  * from FEEDBACK.md. The 60/40 formula contract (Material Result must weigh at least 60%) is
@@ -83,11 +66,8 @@ const MATERIAL_RESULT_PATTERNS: RegExp[] = [
  * Tolerates the same LLM formatting drift as extractOverallScore.
  */
 export function extractComponentScores(feedbackText: string): ComponentScores {
-	const { defanged, htmlStripped, normalized } = defangText(feedbackText);
-	const candidates = [defanged, htmlStripped, normalized];
-
-	const processRigor = firstMatchingScore(candidates, PROCESS_RIGOR_PATTERNS);
-	const materialResult = firstMatchingScore(candidates, MATERIAL_RESULT_PATTERNS);
+	const processRigor = extractScore(feedbackText, "processRigor");
+	const materialResult = extractScore(feedbackText, "materialResult");
 	const overall = extractOverallScore(feedbackText);
 
 	const complete =

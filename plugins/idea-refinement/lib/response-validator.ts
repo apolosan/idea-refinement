@@ -19,9 +19,8 @@
  * - The previously 'fast'-only C7 rule (prohibit "Adopt") is gone.
  */
 
+import { DEFAULT_LANGUAGE, LANGUAGES, messages, type Language } from "./i18n.ts";
 import {
-	DECISION_TERMS,
-	EPISTEMIC_TAGS,
 	MIN_DECISION_COUNT,
 	MIN_LINE_COUNT,
 	MIN_TAG_COUNT,
@@ -39,22 +38,6 @@ interface ValidationCheck {
 	name: string;
 	passed: boolean;
 	detail?: string;
-}
-
-/**
- * F-01 fix: arity guard for the removed `strictness` parameter.
- * Throws a descriptive runtime error so that any lingering 2-arg call site
- * (or copy-pasted test) fails loudly instead of silently falling through to
- * the dead "fast" path.
- */
-function rejectStrictnessArgument(arity: number): void {
-	if (arity !== 1) {
-		throw new Error(
-			`validateResponse expects exactly 1 argument (text). Received ${arity}. ` +
-				`The 'strictness' parameter was removed in F-01 because 'fast' mode was dead code. ` +
-				`See docs/IMPROVEMENTS_REPORT.md (F-01).`,
-		);
-	}
 }
 
 function getSectionLines(text: string, sectionName: string): string[] {
@@ -88,8 +71,12 @@ function countMatrixRows(lines: string[]): number {
 	}).length;
 }
 
-export function validateResponse(text: string): ValidationResult {
-	rejectStrictnessArgument(arguments.length);
+export function validateResponse(rawText: string, language: Language = DEFAULT_LANGUAGE): ValidationResult {
+	if (!LANGUAGES.includes(language)) {
+		throw new Error(`validateResponse expects a supported language, received "${language}". The 'strictness' parameter was removed in F-01.`);
+	}
+	const { tags, decisionTerms, responseSections, validator: t } = messages(language).artifacts;
+	const text = rawText.normalize("NFC");
 
 	const checks: ValidationCheck[] = [];
 	let points = 0;
@@ -100,19 +87,19 @@ export function validateResponse(text: string): ValidationResult {
 	const lines = text.split("\n").filter((l) => l.trim().length > 0).length;
 	const c1 = lines >= MIN_LINE_COUNT;
 	checks.push({
-		name: `C1: Minimum ${MIN_LINE_COUNT} non-empty lines`,
+		name: `C1: ${t.lines(MIN_LINE_COUNT)}`,
 		passed: c1,
-		detail: `${lines} lines found`,
+		detail: t.linesFound(lines),
 	});
 	if (c1) points += 10;
 
 	// C2: Required sections present
 	let missingSections = 0;
-	for (const section of REQUIRED_SECTIONS) {
+	for (const section of REQUIRED_SECTIONS.map((key) => responseSections[key])) {
 		const found = text.includes(`## ${section}`) || text.includes(`## ${section.toLowerCase()}`);
 		if (!found) missingSections += 1;
 		checks.push({
-			name: `C2: Section "${section}" present`,
+			name: `C2: ${t.section(section)}`,
 			passed: found,
 		});
 	}
@@ -120,77 +107,76 @@ export function validateResponse(text: string): ValidationResult {
 	else points += Math.max(0, 15 - missingSections * 3);
 
 	// C3: At least 2 alternatives inside the dedicated matrix section
-	const matrixSectionLines = getSectionLines(text, "Minimum alternatives matrix");
+	const matrixSectionLines = getSectionLines(text, responseSections.matrix);
 	const matrixRowCount = countMatrixRows(matrixSectionLines);
 	const hasAlternatives = matrixRowCount >= 4; // header + separator + at least 2 alternatives
 	checks.push({
-		name: "C3: At least 2 alternatives in matrix",
+		name: `C3: ${t.alternatives}`,
 		passed: hasAlternatives,
 		detail: matrixSectionLines.length === 0
-			? "No valid '## Minimum alternatives matrix' section found"
+			? t.noMatrix(responseSections.matrix)
 			: hasAlternatives
-				? `${Math.max(0, matrixRowCount - 2)} alternatives detected inside target section`
-				: "Not enough matrix rows inside target section",
+				? t.alternativesFound(Math.max(0, matrixRowCount - 2))
+				: t.fewRows,
 	});
 	if (hasAlternatives) points += 15;
 
 	// C4: Epistemic tags used
 	let tagCount = 0;
-	for (const tag of EPISTEMIC_TAGS) {
-		const count = (text.match(new RegExp(tag.replace(/[\[\]]/g, "\\$&"), "g")) || []).length;
-		tagCount += count;
+	for (const tag of Object.values(tags)) {
+		tagCount += text.split(tag).length - 1;
 	}
 	const hasTags = tagCount >= MIN_TAG_COUNT;
 	checks.push({
-		name: "C4: At least 3 epistemic tags used",
+		name: `C4: ${t.tags}`,
 		passed: hasTags,
-		detail: `${tagCount} tags found`,
+		detail: t.tagsFound(tagCount),
 	});
 	if (hasTags) points += 10;
 
 	// C5: Decision terms used
 	let decisionCount = 0;
-	for (const term of DECISION_TERMS) {
+	for (const term of decisionTerms) {
 		if (text.includes(term)) decisionCount += 1;
 	}
 	const hasDecisions = decisionCount >= MIN_DECISION_COUNT;
 	checks.push({
-		name: "C5: At least 2 decision terms used",
+		name: `C5: ${t.decisions}`,
 		passed: hasDecisions,
-		detail: `${decisionCount} terms found`,
+		detail: t.decisionsFound(decisionCount),
 	});
 	if (hasDecisions) points += 10;
 
 	// C6: [FACT] with file reference (>50%)
-	const factWithRef = (text.match(/\[FACT\]/g) || []).length;
-	const factRefs = text.match(/\[FACT\].*?[.:]\s*[^\s]+\.(ts|md|json)/g);
+	const factWithRef = text.split(tags.fact).length - 1;
+	const factRefs = text.match(new RegExp(`${tags.fact.replace(/[[\]]/g, "\\$&")}.*?[.:]\\s*[^\\s]+\\.(ts|md|json)`, "g"));
 	const c6Passed = factWithRef === 0 || (factRefs !== null && factRefs.length >= Math.ceil(factWithRef * 0.5));
 	checks.push({
-		name: "C6: [FACT] with file reference (>50%)",
+		name: `C6: ${t.factRefs(tags.fact)}`,
 		passed: c6Passed,
-		detail: `${factRefs?.length ?? 0}/${factWithRef} refs`,
+		detail: t.refs(factRefs?.length ?? 0, factWithRef),
 	});
 	if (c6Passed) points += 10;
 
 	// C7: requires [RISK] or [INFERENCE] (was 'full' mode in the prior dual-mode API)
-	const hasRisk = text.includes("[RISK]");
-	const hasInference = text.includes("[INFERENCE]");
+	const hasRisk = text.includes(tags.risk);
+	const hasInference = text.includes(tags.inference);
 	const c7Passed = hasRisk || hasInference;
 	checks.push({
-		name: "C7: Contains [RISK] or [INFERENCE]",
+		name: `C7: ${t.riskOrInference(tags.risk, tags.inference)}`,
 		passed: c7Passed,
-		detail: hasRisk ? "[RISK] found" : hasInference ? "[INFERENCE] found" : "none",
+		detail: hasRisk ? t.found(tags.risk) : hasInference ? t.found(tags.inference) : t.none,
 	});
 	if (c7Passed) points += 5;
 
 	// C8: Metrics change described (before/after)
-	const hasMetricDelta = /\bbefore\b.*\bafter\b|\bafter\b.*\bbefore\b|\bbaseline\b|\bbefore\/after\b/i.test(text);
-	const hasNumbers = /\d+%|\d+ms|\d+\/\d+|\d+ lines|score \d+/i.test(text);
+	const hasMetricDelta = /\bbefore\b.*\bafter\b|\bafter\b.*\bbefore\b|\bbaseline\b|\bantes\b.*\bdepois\b|\bdepois\b.*\bantes\b|\blinha de base\b/i.test(text);
+	const hasNumbers = /\d+\s?%|\d+\s?ms|\d+\/\d+|\d+ (?:lines|linhas)|(?:score|nota) \d+/i.test(text);
 	const c8 = hasMetricDelta && hasNumbers;
 	checks.push({
-		name: "C8: Before/after metrics with numbers",
+		name: `C8: ${t.metrics}`,
 		passed: c8,
-		detail: c8 ? "metrics delta found" : "no numeric before/after detected",
+		detail: c8 ? t.metricsFound : t.metricsMissing,
 	});
 	if (c8) points += 10;
 

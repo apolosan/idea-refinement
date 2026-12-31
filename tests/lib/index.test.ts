@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
+import { messages } from "../../plugins/idea-refinement/lib/i18n.ts";
 import { createIdeaRefinementExtension, type IdeaRefinementExtensionDeps } from "../../index.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
@@ -149,6 +150,7 @@ export async function run(): Promise<void> {
 					callId: "artifacts_call_01",
 					requestedLoops: 2,
 					status: "failed",
+					language: "pt-BR",
 				},
 				failureCategory: "loop_evaluate_failed",
 				lastConsistentLoop: 1,
@@ -181,5 +183,37 @@ export async function run(): Promise<void> {
 		assert.equal(capturedResumeInput?.finalLoopCount, 2);
 		assert.equal(capturedResumeInput?.sourceCallSpecifier, "1");
 		console.log("✓ idea-refine-resume forwards the current thinking level into resumed workflow execution");
+	});
+
+	// Language: asked when not configured, and the suggested one never silently wins over the choice.
+	await withTempDir(async (dir) => {
+		let capturedInput: any;
+		const deps: IdeaRefinementExtensionDeps = {
+			analyzeFailedRunForResume: async () => { throw new Error("not used"); },
+			runIdeaRefinementResumeWorkflow: async () => { throw new Error("not used"); },
+			runIdeaRefinementWorkflow: async (input) => {
+				capturedInput = input;
+				return createWorkflowResult(dir) as any;
+			},
+			runResponseValidatorCheck: async () => {},
+		};
+		const previous = { ...process.env };
+		process.env.IDEA_REFINEMENT_LANGUAGE = "ask";
+		process.env.IDEA_REFINEMENT_FALLBACK_MODELS = "a/one, b/two";
+		try {
+			const pi = createMockPi();
+			createIdeaRefinementExtension(deps)(pi as any);
+			const { ctx, notifications } = createMockContext({ cwd: dir, inputs: ["1"] });
+			(ctx.ui as any).select = async (_title: string, options: string[]) => options.find((option) => option.startsWith("Port"));
+			(ctx as any).modelRegistry = { getRegisteredProviderIds: () => ["provider"] };
+			await pi.getCommand("idea-refine")("Uma ideia", ctx);
+			assert.equal(capturedInput.language, "pt-BR");
+			assert.deepEqual(capturedInput.fallbackModels, ["a/one", "b/two"]);
+			assert.equal(capturedInput.loadExtensions, true);
+			assert.ok(notifications.some((entry) => entry.message === messages("pt-BR").host.completed("docs/idea_refinement/artifacts_call_01", 70)));
+		} finally {
+			process.env = previous;
+		}
+		console.log("✓ idea-refine uses the chosen language, the fallback list and extension-registered providers");
 	});
 }

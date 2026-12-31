@@ -1,3 +1,5 @@
+import type { Language } from "./i18n.ts";
+
 export const IDEA_REFINEMENT_DIR_NAME = "idea_refinement";
 export const CALL_DIR_PREFIX = "artifacts_call_";
 export const LOOP_DIR_PREFIX = "loop_";
@@ -18,7 +20,7 @@ export const ARTIFACT_FILE_NAMES = {
 	checklist: "CHECKLIST.md",
 } as const;
 
-export type StageName = "bootstrap" | "develop" | "evaluate" | "learning" | "report" | "checklist";
+export type StageName = "media" | "bootstrap" | "develop" | "evaluate" | "learning" | "report" | "checklist";
 export type WorkflowStatus = "running" | "success" | "failed";
 export type StageStatus = "pending" | "running" | "success" | "failed" | "carried_forward";
 export type DirectivePolicy = "OPTIMIZATION" | "CREATIVITY/EXPLORATION";
@@ -52,10 +54,16 @@ export interface StageRequest {
 	model?: string;
 	thinkingLevel?: string;
 	userPromptTransport?: UserPromptTransport;
+	language?: Language;
+	/** Pi only: keep the user extensions, for providers registered by one of them. */
+	loadExtensions?: boolean;
 }
 
 /** Strategy: everything the stage runner needs to know about one agent CLI. */
 export interface StageBackend {
+	name: "pi" | "claude";
+	/** Tool payload rules inserted in every system prompt. */
+	toolContract: string;
 	buildArgs(request: StageRequest): string[];
 	resolveInvocation(args: string[]): { command: string; args: string[] };
 	keepLogLine(line: string): boolean;
@@ -90,6 +98,7 @@ export type WorkflowProgressEventType =
 	| "tool_end"
 	| "stage_completed"
 	| "stage_failed"
+	| "fallback"
 	| "loop_completed"
 	| "workflow_completed"
 	| "workflow_failed";
@@ -104,7 +113,11 @@ export interface WorkflowProgressEvent {
 	stageStatus?: StageStatus;
 	loopNumber?: number;
 	toolName?: string;
-	toolArgs?: unknown;
+	toolTarget?: string;
+	/** On workflow_started: stages inherited from the resumed run. */
+	carriedForward?: StageName[];
+	/** On workflow_started: the idea has attachments, so the run has a media stage. */
+	hasMedia?: boolean;
 	thinkingDelta?: string;
 	score?: number;
 	isError?: boolean;
@@ -243,6 +256,12 @@ export interface WorkflowRawAttemptPaths {
 	checklist: string[];
 }
 
+export interface FallbackRecord {
+	from: string;
+	to: string;
+	reason: string;
+}
+
 export interface WorkflowManifest {
 	schemaVersion: number;
 	status: WorkflowStatus;
@@ -279,5 +298,11 @@ export interface WorkflowManifest {
 	checklist: StageRecord;
 	loops: LoopManifestEntry[];
 	assumptions: string[];
+	/** Language of the generated artifacts. Manifests written before 1.13 have none and mean en-US. */
+	language: Language;
+	/** Permanent model/reasoning adjustments made after provider errors. */
+	fallbacks?: FallbackRecord[];
+	/** Sum of the cost reported by every agent process, including discarded attempts. */
+	totalCostUsd?: number;
 	lastError?: string;
 }

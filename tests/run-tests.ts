@@ -23,7 +23,12 @@ import { run as runWorkflowTests } from "./lib/workflow.test.ts";
 import { run as runWorkflowRuntimeControlTests } from "./lib/workflow-runtime-control.test.ts";
 import { run as runRunSessionTests } from "./lib/run-session.test.ts";
 import { run as runRunLockTests } from "./lib/run-lock.test.ts";
-import { run as runThinkingLevelTests } from "./lib/thinking-level.test.ts";
+import { run as runFallbackTests } from "./lib/fallback.test.ts";
+import { run as runI18nTests } from "./lib/i18n.test.ts";
+import { run as runProgressViewTests } from "./lib/progress-view.test.ts";
+
+// Results must not depend on the locale of the machine that runs the tests.
+process.env.IDEA_REFINEMENT_LANGUAGE = "en-US";
 
 async function run(): Promise<void> {
 	const suites = [
@@ -52,7 +57,9 @@ async function run(): Promise<void> {
 		{ name: "workflow-runtime-control", run: runWorkflowRuntimeControlTests },
 		{ name: "run-session", run: runRunSessionTests },
 		{ name: "run-lock", run: runRunLockTests },
-		{ name: "thinking-level", run: runThinkingLevelTests },
+		{ name: "fallback", run: runFallbackTests },
+		{ name: "i18n", run: runI18nTests },
+		{ name: "progress-view", run: runProgressViewTests },
 	];
 
 	const only = process.argv.slice(2);

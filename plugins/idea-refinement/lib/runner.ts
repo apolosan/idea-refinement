@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { PROTECTED_ROOTS_ENV } from "./path-guards.ts";
+import { WorkflowError } from "./errors.ts";
+import { DEFAULT_LANGUAGE, messages, type Language } from "./i18n.ts";
 import { piBackend } from "./pi-backend.ts";
 import type { PiStageStreamEvent, StageExecutionResult, StageInvocation, StageUsage, UserPromptTransport } from "./types.ts";
 import { normalizeMarkdown } from "./io.ts";
@@ -140,12 +142,16 @@ export interface RunStageOptions {
 	cwd: string;
 	model?: string;
 	thinkingLevel?: string;
+	loadExtensions?: boolean;
+	language?: Language;
 	systemPrompt: string;
 	userPrompt: string;
 	userPromptTransport?: UserPromptTransport;
 	logPath: string;
 	stderrPath: string;
 	protectedRoots: string[];
+	/** Extra environment for the agent process. */
+	env?: Record<string, string>;
 	onProgress?: (message: string) => void;
 	onEvent?: (event: PiStageStreamEvent) => void;
 	/**
@@ -194,6 +200,7 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 	const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000;
 	const maxAssistantMessages = options.maxAssistantMessages ?? 8;
 	const backend = options.invocation?.backend ?? piBackend;
+	const t = messages(options.language ?? DEFAULT_LANGUAGE);
 	const usage = zeroUsage();
 	let lastAssistant: AssistantMessageSummary = {};
 	let stderrTail = "";
@@ -217,7 +224,7 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 		onEvent?.(event);
 	};
 
-	emitProgress("Waiting for agent response...", true);
+	emitProgress(t.progress.waiting, true);
 
 	try {
 		const args = backend.buildArgs({
@@ -226,6 +233,8 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 			model,
 			thinkingLevel,
 			userPromptTransport,
+			language: options.language,
+			loadExtensions: options.loadExtensions,
 		});
 
 		const invocation = options.invocation?.command
@@ -261,6 +270,7 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 				stdio: ["pipe", "pipe", "pipe"],
 				env: {
 					...process.env,
+					...options.env,
 					[PROTECTED_ROOTS_ENV]: JSON.stringify(protectedRoots),
 				},
 			});
@@ -274,7 +284,6 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 			let isPaused = false;
 			let procStopped = false;
 			let earlySuccessCaptured = false;
-			let assistantMessageCount = 0;
 			let consecutiveAssistantMessagesWithoutTool = 0;
 
 			const stopProcess = (signal: NodeJS.Signals = "SIGTERM") => {
@@ -299,7 +308,7 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 				if (timeoutMs <= 0 || isPaused) return;
 				clearInactivityTimer();
 				timeoutTimer = setTimeout(() => {
-					timeoutError = new Error(`Stage inactive for ${timeoutMs}ms`);
+					timeoutError = new WorkflowError("inactive", t.errors.inactive(timeoutMs));
 					stopProcess("SIGTERM");
 					settleReject(timeoutError);
 				}, timeoutMs);
@@ -378,7 +387,7 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 				if (parsed.type === "tool_execution_start") {
 					consecutiveAssistantMessagesWithoutTool = 0;
 					const toolName = typeof parsed.toolName === "string" ? parsed.toolName : "tool";
-					emitProgress(`Executing tool ${toolName}...`);
+					emitProgress(t.progress.toolRunning(toolName));
 					emitEvent({ type: "tool_execution_start", toolName, args: parsed.args });
 					return;
 				}
@@ -387,7 +396,7 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 					consecutiveAssistantMessagesWithoutTool = 0;
 					const toolName = typeof parsed.toolName === "string" ? parsed.toolName : "tool";
 					const isError = parsed.isError === true;
-					emitProgress(isError ? `Tool ${toolName} returned an error.` : `Tool ${toolName} completed.`);
+					emitProgress(isError ? t.progress.toolFailed(toolName) : t.progress.toolDone(toolName));
 					emitEvent({ type: "tool_execution_end", toolName, isError });
 					return;
 				}
@@ -396,16 +405,16 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 					const assistantEvent = (parsed as Record<string, unknown>).assistantMessageEvent;
 					if (isPiEvent(assistantEvent)) {
 						if (assistantEvent.type === "thinking_start") {
-							emitProgress("Analyzing instructions...");
+							emitProgress(t.progress.analyzing);
 							return;
 						}
 						if (assistantEvent.type === "text_start") {
-							emitProgress("Drafting response...");
+							emitProgress(t.progress.drafting);
 							emitEvent({ type: "text_start" });
 							return;
 						}
 						if (assistantEvent.type === "text_end") {
-							emitProgress("Finalizing response...");
+							emitProgress(t.progress.finalizing);
 							emitEvent({ type: "text_end" });
 							return;
 						}
@@ -432,22 +441,21 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 
 				const normalizedAssistantText = lastAssistant.text ? normalizeMarkdown(lastAssistant.text) : "";
 				if (normalizedAssistantText) {
-					assistantMessageCount += 1;
 					consecutiveAssistantMessagesWithoutTool += 1;
 				}
 
-				emitProgress(lastAssistant.text ? "Response received, validating output..." : "Turn completed, waiting for next step...", true);
+				emitProgress(lastAssistant.text ? t.progress.validating : t.progress.turnDone, true);
 
 				if (normalizedAssistantText && earlySuccessValidator?.(normalizedAssistantText)) {
 					earlySuccessCaptured = true;
-					emitProgress("Valid output captured, finalizing stage...", true);
+					emitProgress(t.progress.captured, true);
 					stopProcess("SIGTERM");
 					return;
 				}
 
 				if (normalizedAssistantText && consecutiveAssistantMessagesWithoutTool >= maxAssistantMessages) {
 					loopingError = new Error(
-						`Stage produced ${consecutiveAssistantMessagesWithoutTool} assistant responses without tool activity or termination; possible subprocess loop. Total assistant responses: ${assistantMessageCount}. Last stopReason: ${lastAssistant.stopReason ?? "unknown"}.`,
+						t.errors.looping(consecutiveAssistantMessagesWithoutTool),
 					);
 					stopProcess("SIGTERM");
 					return;
@@ -508,19 +516,19 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 		await Promise.all([finalizeWriteStream(stdoutLogStream), finalizeWriteStream(stderrLogStream)]);
 
 		if (runtimeControl?.isStopRequested()) {
-			throw new Error(runtimeControl.getStopReason());
+			throw new WorkflowError("stopped", runtimeControl.getStopReason());
 		}
 
 		const normalizedText = lastAssistant.text ? normalizeMarkdown(lastAssistant.text) : "";
 		const isFailure = exitCode !== 0 || lastAssistant.stopReason === "error" || lastAssistant.stopReason === "aborted";
 
 		if (isFailure) {
-			const reason = lastAssistant.errorMessage || stderrTail.trim() || `agent subprocess failed with exit code ${exitCode}`;
+			const reason = lastAssistant.errorMessage || stderrTail.trim() || t.errors.exitCode(exitCode);
 			throw new Error(reason);
 		}
 
 		if (!normalizedText) {
-			throw new Error("The stage finished without a final assistant text output.");
+			throw new Error(t.errors.noOutput);
 		}
 
 		return {

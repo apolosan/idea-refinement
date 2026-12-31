@@ -1,3 +1,6 @@
+import { WorkflowError } from "./errors.ts";
+import { DEFAULT_LANGUAGE, messages, type Language } from "./i18n.ts";
+
 export interface ControlledStageProcessHandle {
 	pause(): void;
 	resume(): void;
@@ -9,13 +12,14 @@ export class WorkflowRuntimeControl {
 	private runStartedAt?: number;
 	private paused = false;
 	private stopRequested = false;
-	private stopReason = "Workflow interrupted by user.";
+	private stopReason = "";
+	language: Language = DEFAULT_LANGUAGE;
 
 	startRun(): void {
 		this.runStartedAt = Date.now();
 		this.paused = false;
 		this.stopRequested = false;
-		this.stopReason = "Workflow interrupted by user.";
+		this.stopReason = "";
 		this.currentHandle = undefined;
 	}
 
@@ -24,7 +28,7 @@ export class WorkflowRuntimeControl {
 		this.runStartedAt = undefined;
 		this.paused = false;
 		this.stopRequested = false;
-		this.stopReason = "Workflow interrupted by user.";
+		this.stopReason = "";
 	}
 
 	attachProcess(handle: ControlledStageProcessHandle): void {
@@ -67,13 +71,13 @@ export class WorkflowRuntimeControl {
 
 	ensureNotStopped(): void {
 		if (this.stopRequested) {
-			throw new Error(this.stopReason);
+			throw new WorkflowError("stopped", this.stopReason);
 		}
 	}
 
 	togglePause(): { paused: boolean; message: string } {
 		if (!this.isRunActive()) {
-			return { paused: false, message: "No idea-refinement workflow is currently running." };
+			return { paused: false, message: messages(this.language).errors.notRunning };
 		}
 		if (this.stopRequested) {
 			return { paused: this.paused, message: this.stopReason };
@@ -87,13 +91,13 @@ export class WorkflowRuntimeControl {
 
 		return {
 			paused: this.paused,
-			message: this.paused ? "Idea-refinement workflow paused." : "Idea-refinement workflow resumed.",
+			message: messages(this.language).errors[this.paused ? "paused" : "resumed"],
 		};
 	}
 
-	requestStop(reason = "Workflow interrupted by user."): { message: string } {
+	requestStop(reason = messages(this.language).errors.stopped): { message: string } {
 		if (!this.isRunActive()) {
-			return { message: "No idea-refinement workflow is currently running." };
+			return { message: messages(this.language).errors.notRunning };
 		}
 		if (this.stopRequested) {
 			return { message: this.stopReason };

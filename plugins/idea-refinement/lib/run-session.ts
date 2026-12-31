@@ -1,4 +1,5 @@
 import path from "node:path";
+import { messages, type Language } from "./i18n.ts";
 import {
 	applyIdeaRefinementProgressEvent,
 	createIdeaRefinementMonitorState,
@@ -10,11 +11,13 @@ import type { runResponseValidatorCheck } from "./validator-check.ts";
 import type { WorkflowRuntimeControl } from "./workflow-runtime-control.ts";
 import type { WorkflowRunResult } from "./workflow.ts";
 
-const HEARTBEAT_MS = 300;
+const HEARTBEAT_MS = 250;
+const TICKS_PER_SECOND = 30;
 
 /** Port: what a host must offer so a run can be shown to the user. */
 export interface RunPresenter {
-	render(state: IdeaRefinementMonitorState, frame: number): void;
+	/** `tick` advances 30 times per second and drives the animation. */
+	render(state: IdeaRefinementMonitorState, tick: number): void;
 	notify(message: string, level: "info" | "warning" | "error"): void;
 	close(): void;
 }
@@ -30,6 +33,7 @@ const NOTIFIED_EVENTS = new Set<WorkflowProgressEventType>([
 	"stage_started",
 	"stage_completed",
 	"stage_failed",
+	"fallback",
 	"loop_completed",
 	"workflow_completed",
 	"workflow_failed",
@@ -42,44 +46,39 @@ export async function runSession<Result extends WorkflowRunResult>(options: {
 	presenter: RunPresenter;
 	runtimeControl: WorkflowRuntimeControl;
 	validatorCheck: typeof runResponseValidatorCheck;
-	messages: {
-		starting: string;
-		completed: (relativeCallDir: string, score: number | undefined) => string;
-		failed: (reason: string) => string;
-	};
+	language: Language;
+	startMessage: string;
 	execute: (hooks: RunSessionHooks) => Promise<Result>;
 }): Promise<Result | undefined> {
-	const { cwd, requestedLoops, presenter, runtimeControl, validatorCheck, messages, execute } = options;
+	const { cwd, requestedLoops, presenter, runtimeControl, validatorCheck, startMessage, execute } = options;
+	const t = messages(options.language);
 	const state = createIdeaRefinementMonitorState();
-	let frame = 0;
 	let lastNotified: string | undefined;
 
 	const render = () => {
 		state.elapsedMs = runtimeControl.getElapsedMs();
 		state.isPaused = runtimeControl.isPaused();
-		presenter.render(state, frame);
+		presenter.render(state, Math.floor(Date.now() / (1000 / TICKS_PER_SECOND)));
 	};
 	const onStatus = (message: string | undefined) => {
 		setIdeaRefinementMonitorDetail(state, message);
 		render();
 	};
 	const onEvent = (event: WorkflowProgressEvent) => {
+		state.elapsedMs = runtimeControl.getElapsedMs();
 		applyIdeaRefinementProgressEvent(state, event);
 		if (NOTIFIED_EVENTS.has(event.type) && event.message !== lastNotified) {
 			lastNotified = event.message;
-			presenter.notify(event.message, event.isError || event.type.endsWith("_failed") ? "error" : "info");
+			presenter.notify(event.message, event.isError ? "error" : event.type === "fallback" ? "warning" : "info");
 		}
 		render();
 	};
 
 	runtimeControl.startRun();
-	const heartbeat = setInterval(() => {
-		frame += 1;
-		render();
-	}, HEARTBEAT_MS);
+	const heartbeat = setInterval(render, HEARTBEAT_MS);
 
 	try {
-		presenter.notify(messages.starting, "info");
+		presenter.notify(startMessage, "info");
 		render();
 		const result = await execute({ onStatus, onEvent, runtimeControl });
 		try {
@@ -89,10 +88,12 @@ export async function runSession<Result extends WorkflowRunResult>(options: {
 			console.error("[idea-refinement] Validator check failed:", error);
 		}
 		render();
-		presenter.notify(messages.completed(result.relativeCallDir, result.latestScore), "info");
+		presenter.notify(t.host.completed(result.relativeCallDir, result.latestScore), "info");
+		const cost = result.manifest.totalCostUsd;
+		if (cost) presenter.notify(t.host.cost(cost.toFixed(2)), "info");
 		return result;
 	} catch (error) {
-		const message = messages.failed(error instanceof Error ? error.message : String(error));
+		const message = t.host.failed(error instanceof Error ? error.message : String(error));
 		if (state.workflowStatus !== "failed") {
 			onEvent({
 				type: "workflow_failed",

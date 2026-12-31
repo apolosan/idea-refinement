@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
+import { piBackend } from "../../plugins/idea-refinement/lib/pi-backend.ts";
 import {
 	WORKFLOW_ASSUMPTIONS,
-	INITIAL_ARTIFACTS_SYSTEM_PROMPT,
-	DEVELOPMENT_SYSTEM_PROMPT,
-	EVALUATE_LEARNING_SYSTEM_PROMPT,
-	REPORT_SYSTEM_PROMPT,
-	CHECKLIST_SYSTEM_PROMPT,
+	initialArtifactsSystemPrompt,
+	developmentSystemPrompt,
+	evaluateLearningSystemPrompt,
+	reportSystemPrompt,
+	checklistSystemPrompt,
 	buildInitialArtifactsUserPrompt,
 	buildDevelopmentUserPrompt,
 	buildEvaluateLearningUserPrompt,
 	buildReportUserPrompt,
 	buildChecklistUserPrompt,
 } from "../../plugins/idea-refinement/lib/prompts.ts";
+
+const profile = { language: "en-US", toolContract: piBackend.toolContract } as const;
 
 const mockWorkspace = {
 	baseDir: "/test/docs/idea_refinement",
@@ -48,6 +51,11 @@ const mockWorkspace = {
 };
 
 export async function run(): Promise<void> {
+	const CHECKLIST_SYSTEM_PROMPT = checklistSystemPrompt(profile);
+	const REPORT_SYSTEM_PROMPT = reportSystemPrompt(profile);
+	const EVALUATE_LEARNING_SYSTEM_PROMPT = evaluateLearningSystemPrompt(profile);
+	const DEVELOPMENT_SYSTEM_PROMPT = developmentSystemPrompt(profile);
+	const INITIAL_ARTIFACTS_SYSTEM_PROMPT = initialArtifactsSystemPrompt(profile);
 	assert.ok(Array.isArray(WORKFLOW_ASSUMPTIONS));
 	assert.ok(WORKFLOW_ASSUMPTIONS.length > 0);
 	console.log("✓ WORKFLOW_ASSUMPTIONS defined");

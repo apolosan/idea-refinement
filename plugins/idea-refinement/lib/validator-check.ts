@@ -13,7 +13,8 @@
 import { access, readFile, mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { atomicWriteTextFile } from "./io.ts";
-import { recordValidatorCheckOnManifest } from "./manifest.ts";
+import { DEFAULT_LANGUAGE, messages } from "./i18n.ts";
+import { readManifest, recordValidatorCheckOnManifest } from "./manifest.ts";
 import { toProjectRelativePath } from "./path-utils.ts";
 import { validateResponse } from "./response-validator.ts";
 
@@ -35,22 +36,24 @@ export async function runResponseValidatorCheck(
 	}
 
 	const text = await readFile(responsePath, "utf-8");
-	const { checks, score, maxScore, passed } = validateResponse(text);
+	const language = options.manifestPath ? (await readManifest(options.manifestPath)).language : DEFAULT_LANGUAGE;
+	const t = messages(language).artifacts.validator;
+	const { checks, score, maxScore, passed } = validateResponse(text, language);
 
 	const outputPath = resolve(dirname(responsePath), "validator-check-output.md");
 	await mkdir(dirname(outputPath), { recursive: true });
 	const displayResponsePath = options.cwd ? toProjectRelativePath(options.cwd, responsePath) : responsePath;
 
 	const output = [
-		"# Validator Check (integrated, non-critical)",
+		t.title,
 		"",
 		`- **RESPONSE.md**: ${displayResponsePath}`,
-		`- **Score**: ${score}/${maxScore}`,
-		`- **Status**: ${passed ? "PASS" : "FAIL (≥50/85 to pass)"}`,
+		`- **${t.score}**: ${score}/${maxScore}`,
+		`- **${t.status}**: ${passed ? t.pass : t.fail}`,
 		"",
-		"## Checks",
+		`## ${t.checks}`,
 		"",
-		"| Check | Name | Result | Detail |",
+		`| ${t.columns.join(" | ")} |`,
 		"|-------|------|--------|--------|",
 		...checks.map((c) => {
 			const [checkId, ...nameParts] = c.name.split(":");
@@ -58,7 +61,7 @@ export async function runResponseValidatorCheck(
 		}),
 		"",
 		"---",
-		`*Generated at ${new Date().toISOString()} by validator-check.ts*`,
+		t.generatedAt(new Date().toISOString()),
 	].join("\n");
 
 	const normalizedOutput = output.endsWith("\n") ? output : `${output}\n`;

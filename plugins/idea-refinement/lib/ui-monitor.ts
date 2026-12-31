@@ -9,6 +9,8 @@ export interface IdeaRefinementMonitorState {
 	currentStage?: StageName;
 	currentStageStatus?: StageStatus;
 	currentDetail?: string;
+	/** Present only when the idea has attachments. */
+	mediaStatus?: StageStatus;
 	bootstrapStatus: StageStatus;
 	loopStageStatuses: {
 		develop: StageStatus;
@@ -18,65 +20,22 @@ export interface IdeaRefinementMonitorState {
 		checklist: StageStatus;
 	};
 	activeTool?: string;
+	/** File or pattern the active tool works on. */
+	activeToolTarget?: string;
+	/** Last fallback or retry of the current stage. */
+	notice?: string;
+	bootstrapMs?: number;
+	stageStartMs?: number;
+	loopsStartMs?: number;
+	loopsDoneMs?: number;
 	latestScore?: number;
 	lastError?: string;
 	elapsedMs?: number;
 	isPaused?: boolean;
-	spinnerFrame?: string;
 }
 
-const STATUS_DETAIL_LIMIT = 120;
-/**
- * M2 fix: stageDisplayName now exported from ui-monitor.ts
- * (was also defined locally in workflow.ts — removed duplicate)
- */
-export function stageDisplayName(stageName: StageName): string {
-	switch (stageName) {
-		case "bootstrap":
-			return "initial artifacts";
-		case "develop":
-			return "development";
-		case "evaluate":
-			return "evaluation";
-		case "learning":
-			return "learning";
-		case "report":
-			return "report";
-		case "checklist":
-			return "action checklist";
-		default:
-			return stageName;
-	}
-}
-
-/**
- * M3 fix: buildStageStatusMessage exported for reuse in workflow.ts
- * (was duplicated in multiple contexts)
- */
 export function buildStageStatusMessage(statusMessage: string, detail?: string): string {
 	return detail ? `${statusMessage} • ${detail}` : statusMessage;
-}
-
-function workflowStatusLabel(status: WorkflowStatus | "idle", isPaused = false): string {
-	if (isPaused) return "paused";
-	switch (status) {
-		case "running":
-			return "running";
-		case "success":
-			return "completed";
-		case "failed":
-			return "failed";
-		default:
-			return "waiting";
-	}
-}
-
-function formatElapsed(elapsedMs: number | undefined): string {
-	const totalSeconds = Math.max(0, Math.floor((elapsedMs ?? 0) / 1000));
-	const hours = Math.floor(totalSeconds / 3600);
-	const minutes = Math.floor((totalSeconds % 3600) / 60);
-	const seconds = totalSeconds % 60;
-	return [hours, minutes, seconds].map((value) => String(value).padStart(2, "0")).join(":");
 }
 
 /**
@@ -103,55 +62,6 @@ export function shouldUseUnicode(): boolean {
 	return true;
 }
 
-function stageStatusIcon(status: StageStatus | undefined, unicode: boolean): string {
-	if (unicode) {
-		switch (status) {
-			case "running":
-				return "…";
-			case "success":
-				return "✓";
-			case "failed":
-				return "✗";
-			case "carried_forward":
-				return "↷";
-			case "pending":
-			default:
-				return "○";
-		}
-	}
-	switch (status) {
-		case "running":
-			return "~";
-		case "success":
-			return "+";
-		case "failed":
-			return "x";
-		case "carried_forward":
-			return ">";
-		case "pending":
-		default:
-			return "-";
-	}
-}
-
-function normalizeWhitespace(value: string | undefined): string {
-	return (value ?? "").replace(/\s+/g, " ").trim();
-}
-
-function truncate(value: string | undefined, maxLength: number): string {
-	const normalized = normalizeWhitespace(value);
-	if (normalized.length <= maxLength) return normalized;
-	return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
-}
-
-function buildLoopProgressBar(completedLoops: number, requestedLoops: number, width = 20): string {
-	if (requestedLoops <= 0) return "[....................]";
-	const safeWidth = Math.max(8, width);
-	const ratio = Math.max(0, Math.min(1, completedLoops / requestedLoops));
-	const filled = Math.round(ratio * safeWidth);
-	return `[${"#".repeat(filled)}${".".repeat(Math.max(0, safeWidth - filled))}]`;
-}
-
 function resetLoopStageStatuses(state: IdeaRefinementMonitorState): void {
 	state.loopStageStatuses = {
 		develop: "pending",
@@ -163,19 +73,16 @@ function resetLoopStageStatuses(state: IdeaRefinementMonitorState): void {
 }
 
 function setStageStatus(state: IdeaRefinementMonitorState, stageName: StageName, status: StageStatus): void {
+	if (stageName === "media") {
+		state.mediaStatus = status;
+		return;
+	}
 	if (stageName === "bootstrap") {
 		state.bootstrapStatus = status;
 		return;
 	}
 
 	state.loopStageStatuses[stageName] = status;
-}
-
-function formatStageReference(stageName: StageName | undefined, loopNumber: number | undefined, requestedLoops: number): string {
-	if (!stageName) return "preparing execution";
-	if (stageName === "bootstrap") return "bootstrap · initial artifacts";
-	if (loopNumber !== undefined) return `loop ${loopNumber}/${requestedLoops} · ${stageDisplayName(stageName)}`;
-	return stageDisplayName(stageName);
 }
 
 export function createIdeaRefinementMonitorState(): IdeaRefinementMonitorState {
@@ -211,10 +118,14 @@ function applyStateUpdate(state: IdeaRefinementMonitorState, update: Partial<Ide
 }
 
 const eventHandlers: Record<WorkflowProgressEventType, EventHandler> = {
-	workflow_started: (_state, event) => ({
-		workflowStatus: "running",
-		currentDetail: event.message,
-	}),
+	workflow_started: (state, event) => {
+		for (const stageName of event.carriedForward ?? []) setStageStatus(state, stageName, "carried_forward");
+		if (event.hasMedia) state.mediaStatus ??= "pending";
+		return { workflowStatus: "running", currentDetail: event.message };
+	},
+
+	fallback: (_state, event) => ({ notice: event.message, activeTool: undefined,
+currentDetail: event.message }),
 
 	workflow_completed: (_state, _event) => ({
 		workflowStatus: "success",
@@ -234,7 +145,12 @@ const eventHandlers: Record<WorkflowProgressEventType, EventHandler> = {
 		}
 		const stageStatus: StageStatus = event.stageStatus ?? "running";
 		setStageStatus(state, event.stageName!, stageStatus);
+		const elapsed = state.elapsedMs ?? 0;
+		const isRetry = state.currentStage === event.stageName && state.currentLoop === event.loopNumber && state.stageStartMs !== undefined;
+		if (event.stageName === "develop") state.loopsStartMs ??= elapsed;
 		return {
+			stageStartMs: isRetry ? state.stageStartMs : elapsed,
+			notice: isRetry ? state.notice : undefined,
 			currentLoop: event.loopNumber,
 			currentStage: event.stageName,
 			currentStageStatus: stageStatus,
@@ -255,6 +171,7 @@ const eventHandlers: Record<WorkflowProgressEventType, EventHandler> = {
 		currentStage: event.stageName,
 		currentLoop: event.loopNumber,
 		activeTool: event.toolName,
+		activeToolTarget: event.toolTarget,
 		currentDetail: event.message,
 	}),
 
@@ -268,12 +185,14 @@ const eventHandlers: Record<WorkflowProgressEventType, EventHandler> = {
 	stage_completed: (state, event) => {
 		const stageStatus: StageStatus = event.stageStatus ?? "success";
 		setStageStatus(state, event.stageName!, stageStatus);
+		if (event.stageName === "bootstrap") state.bootstrapMs = (state.elapsedMs ?? 0) - (state.stageStartMs ?? 0);
 		return {
 			currentStage: event.stageName,
 			currentLoop: event.loopNumber,
 			currentStageStatus: stageStatus,
 			currentDetail: event.message,
 			activeTool: undefined,
+			notice: undefined,
 		};
 	},
 
@@ -293,7 +212,8 @@ const eventHandlers: Record<WorkflowProgressEventType, EventHandler> = {
 		// No-op: thinking events don't change visible state
 	},
 
-	loop_completed: (_state, event) => ({
+	loop_completed: (state, event) => ({
+		loopsDoneMs: state.elapsedMs ?? 0,
 		currentLoop: event.loopNumber,
 		currentDetail: event.message,
 		activeTool: undefined,
@@ -316,54 +236,4 @@ export function applyIdeaRefinementProgressEvent(state: IdeaRefinementMonitorSta
 	if (event.type === "workflow_completed") {
 		state.currentDetail = event.message;
 	}
-}
-
-export function buildIdeaRefinementStatusLine(state: IdeaRefinementMonitorState): string | undefined {
-	const parts = [state.spinnerFrame ? `${state.spinnerFrame} idea-refine` : "idea-refine"];
-
-	if (state.relativeCallDir) {
-		parts.push(state.relativeCallDir.split("/").pop() ?? state.relativeCallDir);
-	}
-
-	// O10 fix: Include bootstrapStatus in status line when not pending
-	if (state.bootstrapStatus !== "pending") {
-		parts.push(`bootstrap ${state.bootstrapStatus}`);
-	}
-
-	if (state.currentLoop !== undefined && state.requestedLoops > 0) {
-		parts.push(`loop ${state.currentLoop}/${state.requestedLoops}`);
-	} else if (state.requestedLoops > 0) {
-		parts.push(`${state.completedLoops}/${state.requestedLoops} loops`);
-	}
-
-	parts.push(`elapsed ${formatElapsed(state.elapsedMs)}`);
-	if (state.isPaused) parts.push("paused");
-	if (state.currentStage) parts.push(stageDisplayName(state.currentStage));
-	if (state.activeTool) parts.push(`tool ${state.activeTool}`);
-	if (typeof state.latestScore === "number") parts.push(`score ${state.latestScore}/100`);
-	else parts.push("score --/100");
-	if (state.currentDetail) parts.push(truncate(state.currentDetail, STATUS_DETAIL_LIMIT));
-
-	return parts.length > 1 ? parts.join(" • ") : undefined;
-}
-
-export function buildIdeaRefinementWidgetLines(state: IdeaRefinementMonitorState): string[] {
-	const requestedLoops = state.requestedLoops || 0;
-	const loopBar = buildLoopProgressBar(state.completedLoops, requestedLoops, 20);
-	const unicode = shouldUseUnicode();
-	const scoreSuffix = typeof state.latestScore === "number" ? ` | score ${state.latestScore}/100` : " | score --/100";
-	const currentLabel = state.currentLoop !== undefined ? ` (current: ${state.currentLoop})` : "";
-
-	// Compact layout: guaranteed ≤ 10 lines to avoid "... (widget truncated)" from host
-	const lines: string[] = [
-		"[ IDEA REFINE MONITOR ]",
-		`  status: ${workflowStatusLabel(state.workflowStatus, state.isPaused)}${scoreSuffix} | dir: ${state.relativeCallDir?.split("/").pop() ?? "preparing..."}`,
-		`  elapsed: ${formatElapsed(state.elapsedMs)} | controls: Ctrl+Alt+P pause/resume | Ctrl+Alt+X stop`,
-		`  loops: ${state.completedLoops}/${requestedLoops}${currentLabel} ${loopBar}`,
-		`  stages: ${stageStatusIcon(state.bootstrapStatus, unicode)} bootstrap  ${stageStatusIcon(state.loopStageStatuses.develop, unicode)} develop  ${stageStatusIcon(state.loopStageStatuses.evaluate, unicode)} evaluate  ${stageStatusIcon(state.loopStageStatuses.learning, unicode)} learning  ${stageStatusIcon(state.loopStageStatuses.report, unicode)} report  ${stageStatusIcon(state.loopStageStatuses.checklist, unicode)} checklist`,
-		`  current: ${formatStageReference(state.currentStage, state.currentLoop, requestedLoops)} | working... ${state.spinnerFrame ?? "-"}`,
-		`  detail: ${truncate(state.currentDetail ?? state.lastError ?? "...", 120)}`,
-	];
-
-	return lines;
 }

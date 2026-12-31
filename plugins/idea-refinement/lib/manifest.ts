@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import { DEFAULT_LANGUAGE, parseLanguage, type Language } from "./i18n.ts";
 import type { CallWorkspace } from "./path-utils.ts";
 import { formatLoopNumber, toProjectRelativePath } from "./path-utils.ts";
 import type {
@@ -57,8 +58,9 @@ export function createInitialManifest(options: {
 	model?: string;
 	thinkingLevel?: string;
 	assumptions: string[];
+	language?: Language;
 }): WorkflowManifest {
-	const { cwd, workspace, callNumber, requestedLoops, model, thinkingLevel, assumptions } = options;
+	const { cwd, workspace, callNumber, requestedLoops, model, thinkingLevel, assumptions, language = DEFAULT_LANGUAGE } = options;
 	const relativeCallDir = toProjectRelativePath(cwd, workspace.callDir);
 
 	return {
@@ -107,6 +109,7 @@ export function createInitialManifest(options: {
 		),
 		loops: [],
 		assumptions,
+		language,
 	};
 }
 
@@ -350,7 +353,7 @@ function ensureStageStatus(value: unknown, field: string, sourcePath: string): S
 }
 
 function ensureStageName(value: unknown, field: string, sourcePath: string): StageName {
-	if (value === "bootstrap" || value === "develop" || value === "evaluate" || value === "learning" || value === "report" || value === "checklist") return value;
+	if (value === "media" || value === "bootstrap" || value === "develop" || value === "evaluate" || value === "learning" || value === "report" || value === "checklist") return value;
 	throw new Error(`Invalid workflow manifest at ${sourcePath}: ${field} must be a valid stage name.`);
 }
 
@@ -574,6 +577,13 @@ function normalizeManifest(raw: unknown, sourcePath: string): WorkflowManifest {
 		checklist: normalizeStageRecord(root.checklist, "checklist", sourcePath, "checklist"),
 		loops: normalizedLoops,
 		assumptions: Array.isArray(root.assumptions) ? ensureStringArray(root.assumptions, "assumptions", sourcePath) : [],
+		language: parseLanguage(optionalString(root.language)) ?? DEFAULT_LANGUAGE,
+		fallbacks: Array.isArray(root.fallbacks) ? root.fallbacks.filter(isObject).map((item) => ({
+			from: optionalString(item.from) ?? "",
+			to: optionalString(item.to) ?? "",
+			reason: optionalString(item.reason) ?? "",
+		})) : undefined,
+		totalCostUsd: typeof root.totalCostUsd === "number" ? root.totalCostUsd : undefined,
 		lastError: optionalString(root.lastError),
 	};
 

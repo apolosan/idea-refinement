@@ -1,5 +1,9 @@
 import path from "node:path";
 import { promises as fs } from "node:fs";
+import { WorkflowError, type WorkflowErrorCode } from "./errors.ts";
+import { classifyFailure, createModelPolicy, nextFallback, type ModelPolicy } from "./fallback.ts";
+import { validateChecklistArtifact, validateReportArtifact, type FinalArtifactValidationResult } from "./final-artifact-validator.ts";
+import { DEFAULT_LANGUAGE, isWrongLanguage, messages, type Language, type Messages } from "./i18n.ts";
 import { extractMarkedSections } from "./marker-parser.ts";
 import { generateRandomNumber } from "./number-generator.ts";
 import { atomicWriteTextFile, copyTextFileAtomic, writeMarkdownFile } from "./io.ts";
@@ -16,60 +20,60 @@ import {
 	saveManifest,
 } from "./manifest.ts";
 import { diffSnapshots, formatSnapshotDiff, takeSnapshot, type SnapshotDiff } from "./post-hoc-check.ts";
-import { allocateCallWorkspace, ensureLoopDirectory, getCallDirectoryName, getLoopDirectoryName, prepareCallWorkspace, toProjectRelativePath } from "./path-utils.ts";
+import { allocateCallWorkspace, ensureLoopDirectory, getCallDirectoryName, getLoopDirectoryName, toProjectRelativePath, type CallWorkspace } from "./path-utils.ts";
+import { piBackend } from "./pi-backend.ts";
 import {
 	buildChecklistUserPrompt,
 	buildDevelopmentUserPrompt,
 	buildEvaluateLearningUserPrompt,
 	buildInitialArtifactsUserPrompt,
 	buildReportUserPrompt,
-	CHECKLIST_SYSTEM_PROMPT,
-	DEVELOPMENT_SYSTEM_PROMPT,
-	EVALUATE_LEARNING_SYSTEM_PROMPT,
-	INITIAL_ARTIFACTS_SYSTEM_PROMPT,
-	REPORT_SYSTEM_PROMPT,
+	checklistSystemPrompt,
+	developmentSystemPrompt,
+	evaluateLearningSystemPrompt,
+	initialArtifactsSystemPrompt,
+	reportSystemPrompt,
 	WORKFLOW_ASSUMPTIONS,
+	type PromptProfile,
 } from "./prompts.ts";
 import { runStage } from "./runner.ts";
 import type {
 	DirectivePolicy,
 	LoopManifestEntry,
-	PiStageStreamEvent,
 	ResumeSourceAnalysis,
 	StageExecutionResult,
 	StageInvocation,
 	StageName,
 	StageRecord,
-	StageUsage,
-	UserPromptTransport,
 	WorkflowManifest,
 	WorkflowProgressEvent,
 } from "./types.ts";
 import type { WorkflowRuntimeControl } from "./workflow-runtime-control.ts";
-import { stageDisplayName, buildStageStatusMessage } from "./ui-monitor.ts";
+import { buildStageStatusMessage } from "./ui-monitor.ts";
 import { determineDirectivePolicy, extractComponentScores, extractOverallScore, isScoreFormulaConsistent } from "./validation.ts";
 import { assertValidLoopCount } from "./workflow-limits.ts";
-import { validateChecklistArtifact, validateReportArtifact } from "./final-artifact-validator.ts";
-import {
-	createThinkingLevelControl,
-	getEffectiveThinkingLevel,
-	isReasoningFieldError,
-	markProviderRejectsReasoning,
-	THINKING_OFF,
-	type ThinkingLevelControl,
-} from "./thinking-level.ts";
 
-export interface WorkflowRunInput {
+interface WorkflowInputBase {
 	cwd: string;
-	idea: string;
-	loops: number;
 	modelPattern?: string;
 	thinkingLevel?: string;
+	/** Models the user allows as replacements, in order. */
+	fallbackModels?: string[];
+	/** Pi only: the session provider was registered by an extension. */
+	loadExtensions?: boolean;
 	onStatus?: (message: string | undefined) => void;
 	onEvent?: (event: WorkflowProgressEvent) => void;
 	runtimeControl?: WorkflowRuntimeControl;
-	/** T3 fix: Optional invocation override for testing. */
+	/** Agent CLI to run; Pi when absent. */
 	invocation?: StageInvocation;
+	/** Waits before retrying a temporary provider error. */
+	retryDelaysMs?: readonly number[];
+}
+
+export interface WorkflowRunInput extends WorkflowInputBase {
+	idea: string;
+	loops: number;
+	language?: Language;
 }
 
 export interface WorkflowRunResult {
@@ -79,68 +83,33 @@ export interface WorkflowRunResult {
 	latestScore?: number;
 }
 
-export interface WorkflowResumeInput {
-	cwd: string;
+export interface WorkflowResumeInput extends WorkflowInputBase {
 	sourceCallSpecifier: string;
 	finalLoopCount: number;
 	workaroundInstructions: string;
-	modelPattern?: string;
-	thinkingLevel?: string;
-	onStatus?: (message: string | undefined) => void;
-	onEvent?: (event: WorkflowProgressEvent) => void;
-	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: StageInvocation;
 }
 
 export interface WorkflowResumeResult extends WorkflowRunResult {
 	resumeAnalysis: ResumeSourceAnalysis;
 }
 
-
-
-
+/** A rejected output. Keeps the text so the raw attempt can be saved. */
 class StageValidationError extends Error {
 	readonly result: StageExecutionResult;
+	readonly code?: WorkflowErrorCode;
+	readonly markerless: boolean;
 
-	constructor(message: string, result: StageExecutionResult) {
-		super(message);
+	constructor(cause: unknown, result: StageExecutionResult) {
+		super(cause instanceof Error ? cause.message : String(cause));
 		this.name = "StageValidationError";
 		this.result = result;
+		this.code = cause instanceof WorkflowError ? cause.code : undefined;
+		this.markerless = cause instanceof WorkflowError && cause.markerless;
 	}
 }
 
-function isSectionExtractionError(error: unknown): error is Error {
-	return error instanceof Error && /Missing marked section|insufficient content/.test(error.message);
-}
-
-/**
- * F-03 fix: deep-clone a StageUsage block. Used when the synthetic 'stages.learning' record
- * mirrors the real 'stages.evaluate' record, to prevent shared-reference mutations.
- * Plain JSON deep-clone is sufficient because StageUsage is a flat numeric record.
- */
-function cloneStageUsage(usage: StageUsage): StageUsage {
-	return {
-		input: usage.input,
-		output: usage.output,
-		cacheRead: usage.cacheRead,
-		cacheWrite: usage.cacheWrite,
-		cost: usage.cost,
-		turns: usage.turns,
-		contextTokens: usage.contextTokens,
-	};
-}
-
-function isRetryableEvaluateValidationError(error: unknown): error is Error {
-	if (!(error instanceof Error)) return false;
-	const message = error.message;
-	return /Missing marked section|insufficient content/.test(message)
-		|| /Missing or invalid Overall score in FEEDBACK\.md/.test(message);
-}
-
-function isMarkerlessEvaluateOutputError(error: unknown): boolean {
-	return error instanceof Error
-		&& /Missing marked section/.test(error.message)
-		&& /0 begin marker\(s\), 0 end marker\(s\)/.test(error.message);
+function errorCode(error: unknown): WorkflowErrorCode | undefined {
+	return error instanceof WorkflowError || error instanceof StageValidationError ? error.code : undefined;
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
@@ -152,16 +121,16 @@ async function fileExists(filePath: string): Promise<boolean> {
 	}
 }
 
-function resolveSourceCallDir(cwd: string, sourceCallSpecifier: string): string {
+function resolveSourceCallDir(cwd: string, sourceCallSpecifier: string, t: Messages): string {
 	const trimmed = sourceCallSpecifier.trim();
-	if (!trimmed) throw new Error("Resume requires a failed run path or call index.");
+	if (!trimmed) throw new Error(t.errors.resumeNeedsSource);
 	const resumeRoot = path.join(cwd, "docs", "idea_refinement");
 	const resolved = /^\d+$/.test(trimmed)
 		? path.join(resumeRoot, getCallDirectoryName(Number.parseInt(trimmed, 10)))
 		: path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(cwd, trimmed);
 	const relative = path.relative(resumeRoot, resolved);
 	if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative) || !/^artifacts_call_\d+$/.test(path.basename(resolved))) {
-		throw new Error(`Resume source must be an artifacts_call_NN directory inside ${resumeRoot}.`);
+		throw new Error(t.errors.resumeOutside(resumeRoot));
 	}
 	return resolved;
 }
@@ -196,7 +165,6 @@ function buildResumePromptContext(analysis: ResumeSourceAnalysis, workaroundInst
 	const missingArtifactsLine = analysis.missingArtifacts.length > 0 ? analysis.missingArtifacts.join(", ") : "none";
 	const failureLoopLine = analysis.failedLoopNumber !== undefined ? String(analysis.failedLoopNumber) : "n/a";
 	return [
-		"",
 		"Resume context:",
 		`- Resume source run: ${analysis.sourceRelativeCallDir}`,
 		`- Failure category: ${analysis.failureCategory}`,
@@ -215,27 +183,37 @@ function buildResumePromptContext(analysis: ResumeSourceAnalysis, workaroundInst
 	].join("\n");
 }
 
-function buildResumeContextDocument(analysis: ResumeSourceAnalysis, workaroundInstructions: string, finalLoopCount: number): string {
+/** Summary shown before a resume; also the body of RESUME_CONTEXT.md. */
+export function formatResumeAnalysis(analysis: ResumeSourceAnalysis, language: Language): string[] {
+	const t = messages(language).resume;
 	return [
-		"# Resume Context",
+		`- ${t.source}: ${analysis.sourceRelativeCallDir}`,
+		`- ${t.category}: ${analysis.failureCategory}`,
+		`- ${t.reason}: ${analysis.failureReason ?? t.notRecorded}`,
+		`- ${t.requestedLoops}: ${analysis.sourceManifest.requestedLoops}`,
+		`- ${t.lastConsistent}: ${analysis.lastConsistentLoop}`,
+		`- ${t.startLoop}: ${analysis.recommendedStartLoop}`,
+		`- ${t.canSkipBootstrap}: ${analysis.canSkipBootstrap ? t.yes : t.no}`,
+		`- ${t.missing}: ${analysis.missingArtifacts.length > 0 ? analysis.missingArtifacts.join(", ") : t.none}`,
+	];
+}
+
+function buildResumeContextDocument(analysis: ResumeSourceAnalysis, workaroundInstructions: string, finalLoopCount: number, language: Language): string {
+	const t = messages(language);
+	return [
+		t.artifacts.resumeContext.title,
 		"",
-		`- Source run: ${analysis.sourceRelativeCallDir}`,
-		`- Failure category: ${analysis.failureCategory}`,
-		`- Failure reason: ${analysis.failureReason ?? "not recorded"}`,
-		`- Source requested loops: ${analysis.sourceManifest.requestedLoops}`,
-		`- Last consistent loop: ${analysis.lastConsistentLoop}`,
-		`- Recommended start loop: ${analysis.recommendedStartLoop}`,
-		`- Final loop target for resumed execution: ${finalLoopCount}`,
-		`- Bootstrap can be reused: ${analysis.canSkipBootstrap ? "yes" : "no"}`,
-		`- Missing artifacts detected: ${analysis.missingArtifacts.length > 0 ? analysis.missingArtifacts.join(", ") : "none"}`,
+		...formatResumeAnalysis(analysis, language),
+		`- ${t.resume.target}: ${finalLoopCount}`,
 		"",
-		"## Workaround instructions",
+		t.artifacts.resumeContext.instructions,
 		workaroundInstructions,
 	].join("\n");
 }
 
-export async function analyzeFailedRunForResume(cwd: string, sourceCallSpecifier: string): Promise<ResumeSourceAnalysis> {
-	const sourceCallDir = resolveSourceCallDir(cwd, sourceCallSpecifier);
+export async function analyzeFailedRunForResume(cwd: string, sourceCallSpecifier: string, language: Language = DEFAULT_LANGUAGE): Promise<ResumeSourceAnalysis> {
+	const t = messages(language);
+	const sourceCallDir = resolveSourceCallDir(cwd, sourceCallSpecifier, t);
 	const resumeRoot = path.join(cwd, "docs", "idea_refinement");
 	const [resumeRootRealPath, sourceCallRealPath] = await Promise.all([
 		fs.realpath(resumeRoot),
@@ -243,7 +221,7 @@ export async function analyzeFailedRunForResume(cwd: string, sourceCallSpecifier
 	]);
 	const realRelative = path.relative(resumeRootRealPath, sourceCallRealPath);
 	if (realRelative === "" || realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
-		throw new Error(`Resume source must resolve inside ${resumeRoot}.`);
+		throw new Error(t.errors.resumeOutside(resumeRoot));
 	}
 	const sourceManifestPath = path.join(sourceCallRealPath, "run.json");
 	let manifestRaw: WorkflowManifest;
@@ -251,10 +229,10 @@ export async function analyzeFailedRunForResume(cwd: string, sourceCallSpecifier
 		manifestRaw = await readManifest(sourceManifestPath);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		throw new Error(`Invalid or unreadable workflow manifest for resume at ${sourceManifestPath}: ${message}`);
+		throw new Error(t.errors.resumeManifest(sourceManifestPath, message));
 	}
 	if (manifestRaw.status !== "failed") {
-		throw new Error(`Resume requires a failed run. Current status at ${sourceManifestPath}: ${manifestRaw.status}`);
+		throw new Error(t.errors.resumeNotFailed(sourceManifestPath, manifestRaw.status));
 	}
 
 	const sourceRelativeCallDir = toProjectRelativePath(cwd, sourceCallRealPath);
@@ -311,195 +289,181 @@ export async function analyzeFailedRunForResume(cwd: string, sourceCallSpecifier
 	};
 }
 
-function emitWorkflowEvent(
-	onEvent: ((event: WorkflowProgressEvent) => void) | undefined,
-	event: WorkflowProgressEvent,
-): void {
-	onEvent?.(event);
-}
-
-function mapPiStageEventToWorkflowEvent(options: {
-	event: PiStageStreamEvent;
-	relativeCallDir: string;
-	requestedLoops: number;
-	completedLoops: number;
-	stageName: StageName;
-	loopNumber?: number;
-}): WorkflowProgressEvent | undefined {
-	const { event, relativeCallDir, requestedLoops, completedLoops, stageName, loopNumber } = options;
-
-	switch (event.type) {
-		case "tool_execution_start":
-			return {
-				type: "tool_start",
-				relativeCallDir,
-				requestedLoops,
-				completedLoops,
-				stageName,
-				loopNumber,
-				message: `Tool ${event.toolName} started`,
-				toolName: event.toolName,
-			};
-		case "tool_execution_end":
-			return {
-				type: "tool_end",
-				relativeCallDir,
-				requestedLoops,
-				completedLoops,
-				stageName,
-				loopNumber,
-				message: event.isError ? `Tool ${event.toolName} returned an error` : `Tool ${event.toolName} completed`,
-				toolName: event.toolName,
-				isError: event.isError,
-			};
-		default:
-			return undefined;
-	}
-}
-
-async function runManagedStage(options: {
+/** Everything the stages of one run share. */
+interface RunContext {
 	cwd: string;
-	protectedRoots: string[];
-	modelPattern?: string;
-	thinkingLevelControl: ThinkingLevelControl;
+	workspace: CallWorkspace;
+	manifest: WorkflowManifest;
+	relativeCallDir: string;
+	loops: number;
+	policy: ModelPolicy;
+	/** Extra context appended to every user prompt (resume instructions, attachments). */
+	promptContext: string[];
+	onStatus?: (message: string | undefined) => void;
+	onEvent?: (event: WorkflowProgressEvent) => void;
+	runtimeControl?: WorkflowRuntimeControl;
+	invocation?: StageInvocation;
+}
+
+type ContextEvent = Omit<WorkflowProgressEvent, "relativeCallDir" | "requestedLoops" | "completedLoops">;
+
+function emit(ctx: RunContext, event: ContextEvent): void {
+	ctx.onEvent?.({
+		relativeCallDir: ctx.relativeCallDir,
+		requestedLoops: ctx.loops,
+		completedLoops: ctx.manifest.completedLoops,
+		...event,
+	});
+}
+
+function save(ctx: RunContext): Promise<void> {
+	return saveManifest(ctx.workspace.rootFiles.manifest, ctx.manifest);
+}
+
+function promptProfile(ctx: RunContext): PromptProfile {
+	return { language: ctx.manifest.language, toolContract: (ctx.invocation?.backend ?? piBackend).toolContract };
+}
+
+function withPromptContext(ctx: RunContext, prompt: string): string {
+	return [prompt, ...ctx.promptContext].join("\n\n");
+}
+
+interface StageSpec {
 	record: StageRecord;
 	stageName: StageName;
 	loopNumber?: number;
-	requestedLoops: number;
-	completedLoops: number;
-	relativeCallDir: string;
 	systemPrompt: string;
 	userPrompt: string;
-	userPromptTransport?: UserPromptTransport;
-	manifest: WorkflowManifest;
-	manifestPath: string;
-	onStatus?: (message: string | undefined) => void;
-	onEvent?: (event: WorkflowProgressEvent) => void;
 	statusMessage: string;
-	resultValidator?: (result: StageExecutionResult) => Promise<void> | void;
-	persistResult?: (result: StageExecutionResult) => Promise<void> | void;
+	resultValidator?: (result: StageExecutionResult) => void;
+	persistResult: (result: StageExecutionResult) => Promise<void>;
 	earlySuccessValidator?: (normalizedAssistantText: string) => boolean;
-	/** Inactivity timeout override for this stage (ms). Default handled by runner. */
-	timeoutMs?: number;
-	runtimeControl?: WorkflowRuntimeControl;
-	/** T3 fix: Optional invocation override for testing. */
-	invocation?: StageInvocation;
-}): Promise<StageExecutionResult> {
-	const {
-		cwd,
-		protectedRoots,
-		modelPattern,
-		thinkingLevelControl,
-		record,
-		stageName,
-		loopNumber,
-		requestedLoops,
-		completedLoops,
-		relativeCallDir,
-		systemPrompt,
-		userPrompt,
-		userPromptTransport = "argv",
-		manifest,
-		manifestPath,
-		onStatus,
-		onEvent,
-		statusMessage,
-		resultValidator,
-		persistResult,
-		earlySuccessValidator,
-		timeoutMs,
-		runtimeControl,
-		invocation,
-	} = options;
-	runtimeControl?.ensureNotStopped();
+	env?: Record<string, string>;
+}
+
+function toolTarget(args: unknown): string | undefined {
+	if (typeof args !== "object" || args === null) return undefined;
+	const { file_path, path: target, pattern, command } = args as Record<string, unknown>;
+	const value = [file_path, target, pattern, command].find((candidate) => typeof candidate === "string");
+	return typeof value === "string" ? value : undefined;
+}
+
+/** Waits before a retry; stopping the run ends the wait, pausing it extends the wait. */
+async function waitForRetry(ctx: RunContext, delayMs: number): Promise<void> {
+	const tickMs = 200;
+	for (let waited = 0; waited < delayMs;) {
+		ctx.runtimeControl?.ensureNotStopped();
+		const step = Math.min(tickMs, delayMs - waited);
+		await new Promise((resolve) => setTimeout(resolve, step));
+		if (!ctx.runtimeControl?.isPaused()) waited += step;
+	}
+	ctx.runtimeControl?.ensureNotStopped();
+}
+
+/** Runs one agent process, walking the fallback ladder (fallback.ts) when the provider refuses it. */
+async function runStageWithFallback(ctx: RunContext, spec: StageSpec, userPrompt: string): Promise<StageExecutionResult> {
+	const { cwd, manifest, runtimeControl } = ctx;
+	const t = messages(manifest.language);
+	const { stageName, loopNumber, record } = spec;
+	let retriesUsed = 0;
+	while (true) {
+		try {
+			const result = await runStage({
+				cwd,
+				model: ctx.policy.model,
+				thinkingLevel: ctx.policy.thinkingLevel,
+				loadExtensions: ctx.policy.loadExtensions,
+				language: manifest.language,
+				systemPrompt: spec.systemPrompt,
+				userPrompt,
+				userPromptTransport: "stdin",
+				logPath: path.resolve(cwd, record.logPath),
+				stderrPath: path.resolve(cwd, record.stderrPath),
+				protectedRoots: [ctx.workspace.callDir],
+				invocation: ctx.invocation,
+				earlySuccessValidator: spec.earlySuccessValidator,
+				env: spec.env,
+				runtimeControl,
+				onProgress: (detail) => {
+					const message = buildStageStatusMessage(spec.statusMessage, detail);
+					ctx.onStatus?.(message);
+					emit(ctx, { type: "stage_progress", message, stageName, stageStatus: record.status, loopNumber });
+				},
+				onEvent: (event) => {
+					if (event.type === "tool_execution_start") {
+						const target = toolTarget(event.args);
+						emit(ctx, {
+							type: "tool_start",
+							stageName,
+							loopNumber,
+							message: t.progress.toolRunning(event.toolName),
+							toolName: event.toolName,
+							toolTarget: target && path.isAbsolute(target) ? toProjectRelativePath(cwd, target) : target,
+						});
+					} else if (event.type === "tool_execution_end") {
+						const message = event.isError ? t.progress.toolFailed(event.toolName) : t.progress.toolDone(event.toolName);
+						emit(ctx, { type: "tool_end", stageName, loopNumber, message, toolName: event.toolName, isError: event.isError });
+					}
+				},
+			});
+			if (result.usage.cost > 0) manifest.totalCostUsd = (manifest.totalCostUsd ?? 0) + result.usage.cost;
+			return result;
+		} catch (error) {
+			runtimeControl?.ensureNotStopped();
+			const step = nextFallback(ctx.policy, error, retriesUsed, t);
+			if (!step) {
+				if (classifyFailure(error) !== "access") throw error;
+				throw new Error(t.errors.access((error as Error).message, String(manifest.callNumber).padStart(2, "0")));
+			}
+			if (step.record) {
+				(manifest.fallbacks ??= []).push(step.record);
+				await save(ctx);
+				retriesUsed = 0;
+			} else {
+				retriesUsed += 1;
+			}
+			ctx.onStatus?.(step.message);
+			emit(ctx, { type: "fallback", stageName, loopNumber, message: step.message });
+			await waitForRetry(ctx, step.delayMs);
+		}
+	}
+}
+
+const LANGUAGE_MAX_RETRIES = 2;
+
+async function runManagedStage(ctx: RunContext, spec: StageSpec): Promise<StageExecutionResult> {
+	const { manifest } = ctx;
+	const { record, stageName, loopNumber, statusMessage } = spec;
+	const t = messages(manifest.language);
+	ctx.runtimeControl?.ensureNotStopped();
 	markStageRunning(record);
-	await saveManifest(manifestPath, manifest);
-	onStatus?.(statusMessage);
-	emitWorkflowEvent(onEvent, {
-		type: "stage_started",
-		relativeCallDir,
-		requestedLoops,
-		completedLoops,
-		message: statusMessage,
-		stageName,
-		stageStatus: record.status,
-		loopNumber,
-	});
+	await save(ctx);
+	ctx.onStatus?.(statusMessage);
+	emit(ctx, { type: "stage_started", message: statusMessage, stageName, stageStatus: record.status, loopNumber });
 
 	try {
-		const logPath = path.resolve(cwd, record.logPath);
-		const stderrPath = path.resolve(cwd, record.stderrPath);
-		const effectiveThinkingLevel = getEffectiveThinkingLevel(thinkingLevelControl);
-		const stageOptions = {
-			cwd,
-			model: modelPattern,
-			thinkingLevel: effectiveThinkingLevel,
-			systemPrompt,
-			userPrompt,
-			userPromptTransport,
-			logPath,
-			stderrPath,
-			protectedRoots,
-			invocation,
-			earlySuccessValidator,
-			timeoutMs,
-			runtimeControl,
-			onProgress: (detail: string) => {
-				const message = buildStageStatusMessage(statusMessage, detail);
-				onStatus?.(message);
-				emitWorkflowEvent(onEvent, {
-					type: "stage_progress",
-					relativeCallDir,
-					requestedLoops,
-					completedLoops,
-					message,
-					stageName,
-					stageStatus: record.status,
-					loopNumber,
-				});
-			},
-			onEvent: (event: PiStageStreamEvent) => {
-				const mappedEvent = mapPiStageEventToWorkflowEvent({
-					event,
-					relativeCallDir,
-					requestedLoops,
-					completedLoops,
-					stageName,
-					loopNumber,
-				});
-				if (mappedEvent) emitWorkflowEvent(onEvent, mappedEvent);
-			},
-		};
-
-		// F1 fix: Auto-retry with --thinking off when provider rejects the reasoning field.
-		// Omitting --thinking is not enough: pi falls back to the user's saved thinking level.
-		let result: StageExecutionResult;
-		try {
-			result = await runStage(stageOptions);
-		} catch (stageError) {
-			if (isReasoningFieldError(stageError) && effectiveThinkingLevel !== THINKING_OFF) {
-				markProviderRejectsReasoning(thinkingLevelControl);
-				onStatus?.(`⚠ Provider does not support thinking mode — retrying with --thinking off...`);
-				result = await runStage({ ...stageOptions, thinkingLevel: THINKING_OFF });
-			} else {
-				throw stageError;
-			}
+		let result = await runStageWithFallback(ctx, spec, spec.userPrompt);
+		for (let attempt = 1; isWrongLanguage(result.text, manifest.language); attempt += 1) {
+			if (attempt > LANGUAGE_MAX_RETRIES) throw new WorkflowError("wrong_language", t.errors.wrongLanguage(t.languageName));
+			const message = t.progress.languageRetry(attempt, LANGUAGE_MAX_RETRIES);
+			ctx.onStatus?.(message);
+			emit(ctx, { type: "fallback", stageName, loopNumber, message });
+			result = await runStageWithFallback(ctx, spec, [
+				spec.userPrompt,
+				`CRITICAL: Your previous response was rejected because it was written in the wrong language. Write all prose, headings, and tables in ${t.languageNameForPrompt}.`,
+			].join("\n\n"));
 		}
 		try {
-			await resultValidator?.(result);
+			spec.resultValidator?.(result);
 		} catch (validationError) {
-			const message = validationError instanceof Error ? validationError.message : String(validationError);
-			throw new StageValidationError(message, result);
+			throw new StageValidationError(validationError, result);
 		}
-		await persistResult?.(result);
+		await spec.persistResult(result);
 		markStageSuccess(record, result);
-		await saveManifest(manifestPath, manifest);
-		emitWorkflowEvent(onEvent, {
+		await save(ctx);
+		emit(ctx, {
 			type: "stage_completed",
-			relativeCallDir,
-			requestedLoops,
-			completedLoops,
-			message: `Stage completed: ${stageDisplayName(stageName)}${loopNumber ? ` (loop ${loopNumber}/${requestedLoops})` : ""}`,
+			message: t.progress.stageCompleted(t.stages[stageName], loopNumber, ctx.loops),
 			stageName,
 			stageStatus: record.status,
 			loopNumber,
@@ -507,12 +471,9 @@ async function runManagedStage(options: {
 		return result;
 	} catch (error) {
 		markStageFailure(record, error);
-		await saveManifest(manifestPath, manifest);
-		emitWorkflowEvent(onEvent, {
+		await save(ctx);
+		emit(ctx, {
 			type: "stage_failed",
-			relativeCallDir,
-			requestedLoops,
-			completedLoops,
 			message: error instanceof Error ? error.message : String(error),
 			stageName,
 			stageStatus: record.status,
@@ -523,402 +484,234 @@ async function runManagedStage(options: {
 	}
 }
 
-async function runBootstrapStage(options: {
-	cwd: string;
-	workspace: Awaited<ReturnType<typeof prepareCallWorkspace>>;
-	loops: number;
-	modelPattern?: string;
-	thinkingLevelControl: ThinkingLevelControl;
-	manifest: WorkflowManifest;
-	relativeCallDir: string;
-	onStatus?: (message: string | undefined) => void;
-	onEvent?: (event: WorkflowProgressEvent) => void;
-	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: StageInvocation;
-	randomNumber: number;
-	policy: DirectivePolicy;
-	promptContext?: string;
-}): Promise<Record<string, string>> {
-	const { cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, randomNumber, policy, promptContext } = options;
-
-	const BOOTSTRAP_MAX_RETRIES = 3;
-	const BOOTSTRAP_REQUIRED_FILES = ["DIRECTIVE.md", "LEARNING.md", "CRITERIA.md", "DIAGNOSIS.md", "METRICS.md", "BACKLOG.md"];
-	const validateBootstrapText = (text: string): void => {
-		extractMarkedSections(text, BOOTSTRAP_REQUIRED_FILES);
-	};
-	let sections: Record<string, string> | undefined;
-	let lastBootstrapError: Error | undefined;
-
-	for (let attempt = 1; attempt <= BOOTSTRAP_MAX_RETRIES; attempt++) {
-		try {
-			await runManagedStage({
-				cwd,
-				protectedRoots: [workspace.callDir],
-				modelPattern,
-				thinkingLevelControl,
-				record: manifest.bootstrap,
-				stageName: "bootstrap",
-				requestedLoops: loops,
-				completedLoops: manifest.completedLoops,
-				relativeCallDir,
-				systemPrompt: INITIAL_ARTIFACTS_SYSTEM_PROMPT,
-				userPrompt: [
-					buildInitialArtifactsUserPrompt({
-						cwd,
-						workspace,
-						randomNumber,
-						policy,
-					}),
-					promptContext,
-				].filter(Boolean).join("\n\n"),
-				manifest,
-				manifestPath: workspace.rootFiles.manifest,
-				onStatus,
-				onEvent,
-				statusMessage: `Generating initial artifacts in ${relativeCallDir}${attempt > 1 ? ` (attempt ${attempt}/${BOOTSTRAP_MAX_RETRIES})` : ""}`,
-				userPromptTransport: "stdin",
-				earlySuccessValidator: (normalizedAssistantText) => {
-					try {
-						validateBootstrapText(normalizedAssistantText);
-						return true;
-					} catch {
-						return false;
-					}
-				},
-				resultValidator: (result) => {
-					validateBootstrapText(result.text);
-				},
-				persistResult: async (result) => {
-					const parsedSections = extractMarkedSections(result.text, BOOTSTRAP_REQUIRED_FILES);
-					await writeMarkdownFile(workspace.rootFiles.directive, parsedSections["DIRECTIVE.md"]);
-					await writeMarkdownFile(workspace.rootFiles.learning, parsedSections["LEARNING.md"]);
-					await writeMarkdownFile(workspace.rootFiles.criteria, parsedSections["CRITERIA.md"]);
-					await writeMarkdownFile(workspace.rootFiles.diagnosis, parsedSections["DIAGNOSIS.md"]);
-					await writeMarkdownFile(workspace.rootFiles.metrics, parsedSections["METRICS.md"]);
-					await writeMarkdownFile(workspace.rootFiles.backlog, parsedSections["BACKLOG.md"]);
-					sections = parsedSections;
-				},
-				runtimeControl,
-				invocation,
-			});
-			break; // Success — exit retry loop
-		} catch (parseError) {
-			if (!isSectionExtractionError(parseError)) throw parseError;
-			lastBootstrapError = parseError instanceof Error ? parseError : new Error(String(parseError));
-			const rawPath = path.join(workspace.callDir, `bootstrap-raw-attempt-${attempt}.md`);
-			try {
-				if (parseError instanceof StageValidationError) {
-					await writeMarkdownFile(rawPath, parseError.result.text);
-					const relativeRawPath = toProjectRelativePath(cwd, rawPath);
-					if (!manifest.rawAttemptPaths.bootstrap.includes(relativeRawPath)) {
-						manifest.rawAttemptPaths.bootstrap.push(relativeRawPath);
-						await saveManifest(workspace.rootFiles.manifest, manifest);
-					}
-				}
-			} catch (rawWriteError) {
-				// Best-effort: saving the raw attempt is for debugging only;
-				// failure here must not break the retry flow.
-				console.error(`[idea-refinement] Failed to save raw bootstrap attempt ${attempt}:`, rawWriteError);
-			}
-			onStatus?.(`⚠ Bootstrap attempt ${attempt}/${BOOTSTRAP_MAX_RETRIES} failed: ${lastBootstrapError.message}`);
-			if (attempt === BOOTSTRAP_MAX_RETRIES) {
-				throw new Error(
-					`Failed to extract bootstrap sections after ${BOOTSTRAP_MAX_RETRIES} attempts; last raw text at ${rawPath}. Cause: ${lastBootstrapError.message}`,
-				);
-			}
-		}
+/** Keeps the rejected text for debugging; failing to write it must not break the retry flow. */
+async function saveRawAttempt(ctx: RunContext, rawPath: string, paths: string[], error: unknown): Promise<void> {
+	if (!(error instanceof StageValidationError)) return;
+	try {
+		await writeMarkdownFile(rawPath, error.result.text);
+		const relativeRawPath = toProjectRelativePath(ctx.cwd, rawPath);
+		if (!paths.includes(relativeRawPath)) paths.push(relativeRawPath);
+		await save(ctx);
+	} catch (rawWriteError) {
+		console.error(`[idea-refinement] Failed to save raw attempt at ${rawPath}:`, rawWriteError);
 	}
-
-	if (!sections) {
-		throw new Error(`Bootstrap extraction failed unexpectedly. Last error: ${lastBootstrapError?.message}`);
-	}
-
-	return sections;
 }
 
-async function runLoop(options: {
-	cwd: string;
-	workspace: Awaited<ReturnType<typeof prepareCallWorkspace>>;
-	loopNumber: number;
-	loops: number;
-	modelPattern?: string;
-	thinkingLevelControl: ThinkingLevelControl;
-	manifest: WorkflowManifest;
-	relativeCallDir: string;
-	onStatus?: (message: string | undefined) => void;
-	onEvent?: (event: WorkflowProgressEvent) => void;
-	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: StageInvocation;
-	promptContext?: string;
-}): Promise<{ score?: number }> {
-	const { cwd, workspace, loopNumber, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;
-	runtimeControl?.ensureNotStopped();
+const STAGE_MAX_RETRIES = 3;
 
-	const loopRandomNumber = generateRandomNumber();
+async function runBootstrapStage(ctx: RunContext, randomNumber: number, policy: DirectivePolicy): Promise<void> {
+	const { cwd, workspace, manifest } = ctx;
+	const { rootFiles } = workspace;
+	const t = messages(manifest.language);
+	const REQUIRED_FILES = ["DIRECTIVE.md", "LEARNING.md", "CRITERIA.md", "DIAGNOSIS.md", "METRICS.md", "BACKLOG.md"];
+
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await runManagedStage(ctx, {
+				record: manifest.bootstrap,
+				stageName: "bootstrap",
+				systemPrompt: initialArtifactsSystemPrompt(promptProfile(ctx)),
+				userPrompt: withPromptContext(ctx, buildInitialArtifactsUserPrompt({ cwd, workspace, randomNumber, policy, language: manifest.language })),
+				statusMessage: `${t.progress.bootstrap(ctx.relativeCallDir)}${attempt > 1 ? t.progress.attempt(attempt, STAGE_MAX_RETRIES) : ""}`,
+				earlySuccessValidator: (text) => doesNotThrow(() => extractMarkedSections(text, REQUIRED_FILES)),
+				resultValidator: (result) => { extractMarkedSections(result.text, REQUIRED_FILES); },
+				persistResult: async (result) => {
+					const sections = extractMarkedSections(result.text, REQUIRED_FILES);
+					await writeMarkdownFile(rootFiles.directive, sections["DIRECTIVE.md"]);
+					await writeMarkdownFile(rootFiles.learning, sections["LEARNING.md"]);
+					await writeMarkdownFile(rootFiles.criteria, sections["CRITERIA.md"]);
+					await writeMarkdownFile(rootFiles.diagnosis, sections["DIAGNOSIS.md"]);
+					await writeMarkdownFile(rootFiles.metrics, sections["METRICS.md"]);
+					await writeMarkdownFile(rootFiles.backlog, sections["BACKLOG.md"]);
+				},
+			});
+			return;
+		} catch (error) {
+			if (errorCode(error) !== "sections") throw error;
+			const detail = (error as Error).message;
+			const rawPath = path.join(workspace.callDir, `bootstrap-raw-attempt-${attempt}.md`);
+			await saveRawAttempt(ctx, rawPath, manifest.rawAttemptPaths.bootstrap, error);
+			ctx.onStatus?.(t.progress.bootstrapRetry(attempt, STAGE_MAX_RETRIES, detail));
+			if (attempt === STAGE_MAX_RETRIES) throw new Error(t.errors.extraction(t.stages.bootstrap, attempt, rawPath, detail));
+		}
+	}
+}
+
+async function runLoop(ctx: RunContext, loopNumber: number): Promise<number | undefined> {
+	const { cwd, workspace, manifest, loops } = ctx;
+	const { rootFiles } = workspace;
+	const { language } = manifest;
+	const t = messages(language);
+	ctx.runtimeControl?.ensureNotStopped();
+
+	const randomNumber = generateRandomNumber();
 	const loopDir = await ensureLoopDirectory(workspace, loopNumber);
-	const loopEntry = createLoopEntry({
-		cwd,
-		loopNumber,
-		randomNumber: loopRandomNumber,
-		loopDir,
-		logsDir: workspace.logsDir,
-	});
+	const loopEntry = createLoopEntry({ cwd, loopNumber, randomNumber, loopDir, logsDir: workspace.logsDir });
 	manifest.loops.push(loopEntry);
-	await saveManifest(workspace.rootFiles.manifest, manifest);
+	await save(ctx);
 
-	// Snapshot C7: capture refinement-artifact state before develop.
-	const snapshotBefore = await takeSnapshot(workspace.callDir, {
-		fileExtensions: [".md"],
-		ignoreDirs: ["logs", "loops"],
-		maxDepth: 3,
-		maxFiles: 5000,
-	});
+	// Snapshot C7: refinement artifacts before and after develop.
+	const snapshot = () => takeSnapshot(workspace.callDir, { fileExtensions: [".md"], ignoreDirs: ["logs", "loops", "media"], maxDepth: 3, maxFiles: 5000 });
+	const snapshotBefore = await snapshot();
 
-	await runManagedStage({
-		cwd,
-		protectedRoots: [workspace.callDir],
-		modelPattern,
-		thinkingLevelControl,
+	await runManagedStage(ctx, {
 		record: loopEntry.stages.develop,
 		stageName: "develop",
 		loopNumber,
-		requestedLoops: loops,
-		completedLoops: manifest.completedLoops,
-		relativeCallDir,
-		systemPrompt: DEVELOPMENT_SYSTEM_PROMPT,
-		userPrompt: [
-			buildDevelopmentUserPrompt({
-				cwd,
-				workspace,
-				loopNumber,
-				requestedLoops: loops,
-				randomNumber: loopRandomNumber,
-				directivePolicy: manifest.directivePolicy,
-			}),
-			promptContext,
-		].filter(Boolean).join("\n\n"),
-		manifest,
-		manifestPath: workspace.rootFiles.manifest,
-		onStatus,
-		onEvent,
-		statusMessage: `Loop ${loopNumber}/${loops}: developing RESPONSE.md`,
-		userPromptTransport: "stdin",
-		runtimeControl,
-		invocation,
+		systemPrompt: developmentSystemPrompt(promptProfile(ctx)),
+		userPrompt: withPromptContext(ctx, buildDevelopmentUserPrompt({
+			cwd, workspace, loopNumber, requestedLoops: loops, randomNumber, directivePolicy: manifest.directivePolicy, language,
+		})),
+		statusMessage: t.progress.develop(loopNumber, loops),
 		persistResult: async (result) => {
-			await writeMarkdownFile(workspace.rootFiles.response, result.text);
+			await writeMarkdownFile(rootFiles.response, result.text);
 			await writeMarkdownFile(path.join(loopDir, "RESPONSE.md"), result.text);
 		},
 	});
 
-	// Snapshot C7: compare refinement-artifact state before/after develop output persistence.
-	const snapshotAfter = await takeSnapshot(workspace.callDir, {
-		fileExtensions: [".md"],
-		ignoreDirs: ["logs", "loops"],
-		maxDepth: 3,
-		maxFiles: 5000,
-	});
-	const c7Diff: SnapshotDiff = diffSnapshots(snapshotBefore, snapshotAfter);
+	const c7Diff: SnapshotDiff = diffSnapshots(snapshotBefore, await snapshot());
 	loopEntry.c7Snapshot = {
 		hasChanges: c7Diff.hasChanges,
 		diffSummary: formatSnapshotDiff(c7Diff),
 		changedFiles: c7Diff.changed.length + c7Diff.added.length,
 	};
-
-	// If C7=0 (no material changes), emit WARNING notification
 	if (!c7Diff.hasChanges) {
-		const warningMsg = `⚠ Loop ${loopNumber}/${loops}: C7=0 — no material changes to refinement artifacts after develop.`;
-		onStatus?.(warningMsg);
-		emitWorkflowEvent(onEvent, {
-			type: "stage_progress",
-			relativeCallDir,
-			requestedLoops: loops,
-			completedLoops: manifest.completedLoops,
-			message: warningMsg,
-			stageName: "develop",
-			stageStatus: "running",
-			loopNumber,
-		});
+		const message = t.progress.noChanges(loopNumber, loops);
+		ctx.onStatus?.(message);
+		emit(ctx, { type: "stage_progress", message, stageName: "develop", stageStatus: "running", loopNumber });
 	}
 
-	// D5 fix: Merged evaluate+learning into a single subprocess call to eliminate
-	// one cold-start per loop. The combined prompt produces FEEDBACK.md, LEARNING.md,
-	// and BACKLOG.md in one pass, halving evaluate+learning overhead.
-	const EVALUATE_REQUIRED_FILES = ["FEEDBACK.md", "LEARNING.md", "BACKLOG.md"] as const;
-	const EVALUATE_MAX_RETRIES = 3;
-	const validateEvaluateLearningText = (text: string): void => {
-		const sections = extractMarkedSections(text, [...EVALUATE_REQUIRED_FILES]);
-		const score = extractOverallScore(sections["FEEDBACK.md"] ?? "");
-		if (typeof score !== "number") {
-			throw new Error("Missing or invalid Overall score in FEEDBACK.md");
-		}
-	};
-	const extractEvaluateLearningSections = (text: string, allowUnclosedFinalSection: boolean): Record<string, string> => {
-		const sections = extractMarkedSections(text, [...EVALUATE_REQUIRED_FILES], { allowUnclosedFinalSection });
-		const score = extractOverallScore(sections["FEEDBACK.md"] ?? "");
-		if (typeof score !== "number") {
-			throw new Error("Missing or invalid Overall score in FEEDBACK.md");
+	// D5 fix: evaluate and learning share one subprocess, which writes FEEDBACK.md, LEARNING.md and BACKLOG.md.
+	const EVALUATE_FILES = ["FEEDBACK.md", "LEARNING.md", "BACKLOG.md"];
+	const extractSections = (text: string, allowUnclosedFinalSection: boolean): Record<string, string> => {
+		const sections = extractMarkedSections(text, EVALUATE_FILES, { allowUnclosedFinalSection });
+		if (extractOverallScore(sections["FEEDBACK.md"]) === undefined) {
+			throw new WorkflowError("score", `Missing or invalid ${t.artifacts.scores.overall} in FEEDBACK.md`);
 		}
 		return sections;
 	};
-	let evaluateLearningResult: StageExecutionResult | undefined;
-	let evalLearnSections: Record<string, string> | undefined;
-	let lastEvaluateParseError: Error | undefined;
-	const baseEvaluatePrompt = [
-		buildEvaluateLearningUserPrompt({
-			cwd,
-			workspace,
-			loopNumber,
-			requestedLoops: loops,
-		}),
-		promptContext,
-	].filter(Boolean).join("\n\n");
+	const basePrompt = withPromptContext(ctx, buildEvaluateLearningUserPrompt({ cwd, workspace, loopNumber, requestedLoops: loops, language }));
+	let userPrompt = basePrompt;
+	let feedback = "";
+	let evaluateResult: StageExecutionResult | undefined;
 
-	for (let attempt = 1; attempt <= EVALUATE_MAX_RETRIES; attempt += 1) {
+	for (let attempt = 1; !evaluateResult; attempt += 1) {
 		try {
-			evaluateLearningResult = await runManagedStage({
-				cwd,
-				protectedRoots: [workspace.callDir],
-				modelPattern,
-				thinkingLevelControl,
+			evaluateResult = await runManagedStage(ctx, {
 				record: loopEntry.stages.evaluate,
 				stageName: "evaluate",
 				loopNumber,
-				requestedLoops: loops,
-				completedLoops: manifest.completedLoops,
-				relativeCallDir,
-				systemPrompt: EVALUATE_LEARNING_SYSTEM_PROMPT,
-				userPrompt: attempt === 1
-					? baseEvaluatePrompt
-					: buildEvaluateRetryPrompt(baseEvaluatePrompt, lastEvaluateParseError!),
-				manifest,
-				manifestPath: workspace.rootFiles.manifest,
-				onStatus,
-				onEvent,
-				statusMessage: `Loop ${loopNumber}/${loops}: evaluating + updating learning${attempt > 1 ? ` (attempt ${attempt}/${EVALUATE_MAX_RETRIES})` : ""}`,
-				userPromptTransport: "stdin",
-				earlySuccessValidator: (normalizedAssistantText) => {
-					try {
-						validateEvaluateLearningText(normalizedAssistantText);
-						return true;
-					} catch {
-						return false;
-					}
-				},
-				resultValidator: (result) => {
-					extractEvaluateLearningSections(result.text, attempt > 1);
-				},
+				systemPrompt: evaluateLearningSystemPrompt(promptProfile(ctx)),
+				userPrompt,
+				statusMessage: `${t.progress.evaluate(loopNumber, loops)}${attempt > 1 ? t.progress.attempt(attempt, STAGE_MAX_RETRIES) : ""}`,
+				earlySuccessValidator: (text) => doesNotThrow(() => extractSections(text, false)),
+				resultValidator: (result) => { extractSections(result.text, attempt > 1); },
 				persistResult: async (result) => {
-					const parsedSections = extractEvaluateLearningSections(result.text, attempt > 1);
-					await writeMarkdownFile(workspace.rootFiles.feedback, parsedSections["FEEDBACK.md"]);
-					await writeMarkdownFile(path.join(loopDir, "FEEDBACK.md"), parsedSections["FEEDBACK.md"]);
-					await writeMarkdownFile(workspace.rootFiles.learning, parsedSections["LEARNING.md"]);
-					await writeMarkdownFile(workspace.rootFiles.backlog, parsedSections["BACKLOG.md"]);
-					await writeMarkdownFile(path.join(loopDir, "LEARNING.md"), parsedSections["LEARNING.md"]);
-					await writeMarkdownFile(path.join(loopDir, "BACKLOG.md"), parsedSections["BACKLOG.md"]);
-					evalLearnSections = parsedSections;
+					const sections = extractSections(result.text, attempt > 1);
+					feedback = sections["FEEDBACK.md"];
+					await writeMarkdownFile(rootFiles.feedback, feedback);
+					await writeMarkdownFile(path.join(loopDir, "FEEDBACK.md"), feedback);
+					await writeMarkdownFile(rootFiles.learning, sections["LEARNING.md"]);
+					await writeMarkdownFile(rootFiles.backlog, sections["BACKLOG.md"]);
+					await writeMarkdownFile(path.join(loopDir, "LEARNING.md"), sections["LEARNING.md"]);
+					await writeMarkdownFile(path.join(loopDir, "BACKLOG.md"), sections["BACKLOG.md"]);
 				},
-				runtimeControl,
-				invocation,
 			});
-			break;
-		} catch (parseError) {
-			if (!isRetryableEvaluateValidationError(parseError)) throw parseError;
-			lastEvaluateParseError = parseError instanceof Error ? parseError : new Error(String(parseError));
+		} catch (error) {
+			const code = errorCode(error);
+			if (code !== "sections" && code !== "score") throw error;
+			const detail = (error as Error).message;
 			const rawPath = path.join(loopDir, `evaluate-raw-attempt-${attempt}.md`);
-			try {
-				if (parseError instanceof StageValidationError) {
-					await writeMarkdownFile(rawPath, parseError.result.text);
-				} else if (evaluateLearningResult) {
-					await writeMarkdownFile(rawPath, evaluateLearningResult.text);
-				}
-				const relativeRawPath = toProjectRelativePath(cwd, rawPath);
-				if (!loopEntry.rawAttemptPaths.evaluate.includes(relativeRawPath)) {
-					loopEntry.rawAttemptPaths.evaluate.push(relativeRawPath);
-					await saveManifest(workspace.rootFiles.manifest, manifest);
-				}
-			} catch (rawWriteError) {
-				// Best-effort: saving the raw attempt is for debugging only;
-				// failure here must not break the retry flow.
-				console.error(`[idea-refinement] Failed to save raw evaluate attempt ${attempt}:`, rawWriteError);
-			}
-			onStatus?.(`⚠ Loop ${loopNumber}/${loops}: evaluate output parse failed on attempt ${attempt}/${EVALUATE_MAX_RETRIES}: ${lastEvaluateParseError.message}`);
-			if (attempt < EVALUATE_MAX_RETRIES) {
-				markStagePending(loopEntry.stages.evaluate);
-				await saveManifest(workspace.rootFiles.manifest, manifest);
-			}
-			if (attempt === EVALUATE_MAX_RETRIES) {
-				throw new Error(
-					`Failed to extract evaluate/learning sections after ${EVALUATE_MAX_RETRIES} attempts; last raw text at ${rawPath}. Cause: ${lastEvaluateParseError.message}`,
-				);
-			}
+			await saveRawAttempt(ctx, rawPath, loopEntry.rawAttemptPaths.evaluate, error);
+			ctx.onStatus?.(t.progress.evaluateRetry(loopNumber, loops, attempt, STAGE_MAX_RETRIES, detail));
+			if (attempt === STAGE_MAX_RETRIES) throw new Error(t.errors.extraction(t.stages.evaluate, attempt, rawPath, detail));
+			userPrompt = buildEvaluateRetryPrompt(basePrompt, error as StageValidationError, language);
+			markStagePending(loopEntry.stages.evaluate);
+			await save(ctx);
 		}
 	}
 
-	if (!evaluateLearningResult || !evalLearnSections) {
-		throw new Error(`Evaluate/learning extraction failed unexpectedly. Last error: ${lastEvaluateParseError?.message}`);
-	}
-
-
-	const score = extractOverallScore(evalLearnSections["FEEDBACK.md"]);
-	// F-02 fix: capture all three sub-scores (Process Rigor, Material Result, Overall) and
-	// validate the 60/40 formula contract. `scoreComponents` is persisted on the manifest
-	// for auditability; incomplete or inconsistent sub-scores are reported via the
-	// `loop_completed` event message but do not gate the loop.
-	const scoreComponents = extractComponentScores(evalLearnSections["FEEDBACK.md"]);
+	// F-02 fix: sub-scores are persisted for audit; drift from the 60/40 formula is reported but does not gate the loop.
+	const scores = extractComponentScores(feedback);
+	const score = scores.overall;
 	loopEntry.score = score;
-	loopEntry.scoreComponents = scoreComponents;
-	const formulaConsistent = isScoreFormulaConsistent(scoreComponents, 2);
-	const formulaNote = scoreComponents.complete
-		? formulaConsistent
-			? "formula 60/40 OK"
-			: `formula 60/40 drift (expected ~${Math.round(scoreComponents.materialResult! * 0.6 + scoreComponents.processRigor! * 0.4)}, got ${scoreComponents.overall})`
-		: "incomplete sub-scores (Process Rigor / Material Result not all parsed)";
+	loopEntry.scoreComponents = scores;
+	const formulaNote = !scores.complete
+		? t.progress.formulaIncomplete
+		: isScoreFormulaConsistent(scores, 2)
+			? t.progress.formulaOk
+			: t.progress.formulaDrift(Math.round(scores.materialResult! * 0.6 + scores.processRigor! * 0.4), scores.overall!);
 
-	// Mark learning stage as success (derived from merged result).
-	// F-03 fix: 'stages.learning' is a synthetic alias of 'stages.evaluate' because both
-	// are produced by the same subprocess call. Mark it explicitly so audit tools that
-	// aggregate per-stage token usage can skip the synthetic stage and avoid double-counting.
-	// The usage block is deep-cloned (not shared by reference) to prevent mutations on one
-	// stage record from leaking into the other.
-	loopEntry.stages.learning.status = "success";
-	loopEntry.stages.learning.synthetic = true;
-	loopEntry.stages.learning.startedAt = loopEntry.stages.evaluate.startedAt;
-	loopEntry.stages.learning.completedAt = loopEntry.stages.evaluate.completedAt;
-	loopEntry.stages.learning.exitCode = evaluateLearningResult.exitCode;
-	loopEntry.stages.learning.model = evaluateLearningResult.model;
-	loopEntry.stages.learning.stopReason = evaluateLearningResult.stopReason;
-	loopEntry.stages.learning.usage = cloneStageUsage(evaluateLearningResult.usage);
-	emitWorkflowEvent(onEvent, {
-		type: "stage_completed",
-		relativeCallDir,
-		requestedLoops: loops,
-		completedLoops: manifest.completedLoops,
-		stageName: "learning",
-		stageStatus: "success",
-		loopNumber,
-		message: buildStageStatusMessage("Learning artifacts updated."),
-	});
-
+	// F-03 fix: `learning` mirrors `evaluate` (same subprocess). `synthetic` keeps audits from counting its usage twice,
+	// and usage is copied so the two records never share a reference.
+	Object.assign(loopEntry.stages.learning, {
+		status: "success",
+		synthetic: true,
+		startedAt: loopEntry.stages.evaluate.startedAt,
+		completedAt: loopEntry.stages.evaluate.completedAt,
+		exitCode: evaluateResult.exitCode,
+		model: evaluateResult.model,
+		stopReason: evaluateResult.stopReason,
+		usage: { ...evaluateResult.usage },
+	} satisfies Partial<StageRecord>);
+	emit(ctx, { type: "stage_completed", stageName: "learning", stageStatus: "success", loopNumber, message: t.progress.learningUpdated });
 
 	loopEntry.completedAt = new Date().toISOString();
 	manifest.completedLoops = loopNumber;
-	await saveManifest(workspace.rootFiles.manifest, manifest);
-	emitWorkflowEvent(onEvent, {
-		type: "loop_completed",
-		relativeCallDir,
-		requestedLoops: loops,
-		completedLoops: manifest.completedLoops,
-		message: `Loop ${loopNumber}/${loops} completed${typeof score === "number" ? ` • score ${score}/100` : ""} • ${formulaNote}`,
-		loopNumber,
-		score,
-	});
-
-	return { score };
+	await save(ctx);
+	emit(ctx, { type: "loop_completed", message: `${t.progress.loopCompleted(loopNumber, loops, score)} • ${formulaNote}`, loopNumber, score });
+	return score;
 }
 
+/** Produces a whole-document artifact with mandatory headings, retrying with reinforcement when some are missing. */
+async function runDocumentStage(ctx: RunContext, options: {
+	record: StageRecord;
+	stageName: "media" | "report" | "checklist";
+	file: string;
+	systemPrompt: string;
+	userPrompt: string;
+	statusMessage: string;
+	validate: (text: string) => FinalArtifactValidationResult;
+	env?: Record<string, string>;
+}): Promise<void> {
+	const { record, stageName, file, validate, ...spec } = options;
+	const t = messages(ctx.manifest.language);
+	const fileName = path.basename(file);
+	let userPrompt = options.userPrompt;
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await runManagedStage(ctx, {
+				...spec,
+				record,
+				stageName,
+				userPrompt,
+				resultValidator: (result) => {
+					const { passed, missingHeadings } = validate(result.text);
+					if (!passed) throw new WorkflowError("headings", t.errors.headings(fileName, missingHeadings.join(", ")));
+				},
+				persistResult: (result) => writeMarkdownFile(file, result.text),
+			});
+			return;
+		} catch (error) {
+			if (errorCode(error) !== "headings" || attempt === STAGE_MAX_RETRIES) throw error;
+			userPrompt = `${options.userPrompt}\n\n${buildMissingHeadingReinforcement((error as Error).message)}`;
+			markStagePending(record);
+			await save(ctx);
+			const message = t.progress.headingsRetry(fileName, attempt + 1, STAGE_MAX_RETRIES);
+			ctx.onStatus?.(message);
+			emit(ctx, { type: "stage_progress", message, stageName, stageStatus: "pending" });
+		}
+	}
+}
 
-const FINAL_STAGE_MAX_RETRIES = 3;
+function doesNotThrow(check: () => unknown): boolean {
+	try {
+		check();
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 function buildMissingHeadingReinforcement(errorMessage: string): string {
 	return [
@@ -929,20 +722,19 @@ function buildMissingHeadingReinforcement(errorMessage: string): string {
 	].join("\n");
 }
 
-function buildEvaluateOutputReinforcement(errorMessage: string): string {
-	return [
-		"CRITICAL: Your previous response was rejected by the workflow parser.",
-		errorMessage,
-		"Return FEEDBACK.md, LEARNING.md, and BACKLOG.md using the required markers.",
-		"Each BEGIN marker must be a single line, e.g. <<<BEGIN FILE: FEEDBACK.md>>> — never put the filename on the line after <<<BEGIN FILE:",
-		"Each END marker must be <<<END FILE: <same bare filename>>>.",
-		"Include a plain-text line exactly matching Overall score: NN/100 (integer 1-100, not wrapped in bold/backticks).",
-	].join("\n");
-}
-
-function buildEvaluateRetryPrompt(baseEvaluatePrompt: string, error: Error): string {
-	if (!isMarkerlessEvaluateOutputError(error)) {
-		return `${baseEvaluatePrompt}\n\n${buildEvaluateOutputReinforcement(error.message)}`;
+function buildEvaluateRetryPrompt(basePrompt: string, error: StageValidationError, language: Language): string {
+	const { scores, feedbackTitle } = messages(language).artifacts;
+	if (!error.markerless) {
+		return [
+			basePrompt,
+			"",
+			"CRITICAL: Your previous response was rejected by the workflow parser.",
+			error.message,
+			"Return FEEDBACK.md, LEARNING.md, and BACKLOG.md using the required markers.",
+			"Each BEGIN marker must be a single line, e.g. <<<BEGIN FILE: FEEDBACK.md>>> — never put the filename on the line after <<<BEGIN FILE:",
+			"Each END marker must be <<<END FILE: <same bare filename>>>.",
+			`Include a plain-text line exactly matching ${scores.overall}: NN/100 (integer 1-100, not wrapped in bold/backticks).`,
+		].join("\n");
 	}
 
 	return [
@@ -952,10 +744,10 @@ function buildEvaluateRetryPrompt(baseEvaluatePrompt: string, error: Error): str
 		"Use the already provided project context and return ONLY this exact three-file payload shape:",
 		"",
 		"<<<BEGIN FILE: FEEDBACK.md>>>",
-		"# Feedback",
-		"Process Rigor score: NN/100",
-		"Material Result score: NN/100",
-		"Overall score: NN/100",
+		feedbackTitle,
+		`${scores.processRigor}: NN/100`,
+		`${scores.materialResult}: NN/100`,
+		`${scores.overall}: NN/100`,
 		"...full evaluation content...",
 		"<<<END FILE: FEEDBACK.md>>>",
 		"<<<BEGIN FILE: LEARNING.md>>>",
@@ -965,148 +757,66 @@ function buildEvaluateRetryPrompt(baseEvaluatePrompt: string, error: Error): str
 		"...updated prioritized backlog...",
 		"<<<END FILE: BACKLOG.md>>>",
 		"",
-		baseEvaluatePrompt,
+		basePrompt,
 	].join("\n");
 }
-async function runFinalStages(options: {
-	cwd: string;
-	workspace: Awaited<ReturnType<typeof prepareCallWorkspace>>;
-	loops: number;
-	modelPattern?: string;
-	thinkingLevelControl: ThinkingLevelControl;
-	manifest: WorkflowManifest;
-	relativeCallDir: string;
-	onStatus?: (message: string | undefined) => void;
-	onEvent?: (event: WorkflowProgressEvent) => void;
-	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: StageInvocation;
-	promptContext?: string;
-}): Promise<void> {
-	const { cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;
-	runtimeControl?.ensureNotStopped();
 
-	const manifestPath = workspace.rootFiles.manifest;
-
-	// F2 fix: Retry report stage with heading reinforcement on validation failure.
-	const baseReportPrompt = [
-		buildReportUserPrompt({ cwd, workspace, requestedLoops: loops, completedLoops: manifest.completedLoops }),
-		promptContext,
-	].filter(Boolean).join("\n\n");
-
-	let lastReportError: StageValidationError | undefined;
-	for (let attempt = 1; attempt <= FINAL_STAGE_MAX_RETRIES; attempt++) {
-		try {
-			await runManagedStage({
-				cwd,
-				protectedRoots: [workspace.callDir],
-				modelPattern,
-				thinkingLevelControl,
-				record: manifest.report,
-				stageName: "report",
-				requestedLoops: loops,
-				completedLoops: manifest.completedLoops,
-				relativeCallDir,
-				systemPrompt: REPORT_SYSTEM_PROMPT,
-				userPrompt: attempt === 1 ? baseReportPrompt : `${baseReportPrompt}\n\n${buildMissingHeadingReinforcement(lastReportError!.message)}`,
-				manifest,
-				manifestPath,
-				onStatus,
-				onEvent,
-				statusMessage: `Consolidating final report: REPORT.md`,
-				userPromptTransport: "stdin",
-				runtimeControl,
-				invocation,
-				resultValidator: (result) => {
-					const validation = validateReportArtifact(result.text);
-					if (!validation.passed) {
-						throw new StageValidationError(`REPORT.md is missing required heading(s): ${validation.missingHeadings.join(", ")}`, result);
-					}
-				},
-				persistResult: async (result) => {
-					await writeMarkdownFile(workspace.rootFiles.report, result.text);
-				},
-			});
-			break;
-		} catch (error) {
-			if (error instanceof StageValidationError && attempt < FINAL_STAGE_MAX_RETRIES) {
-				lastReportError = error;
-				markStagePending(manifest.report);
-				await saveManifest(manifestPath, manifest);
-				onStatus?.(`⚠ Report missing headings — retrying (attempt ${attempt + 1}/${FINAL_STAGE_MAX_RETRIES})...`);
-				emitWorkflowEvent(onEvent, {
-					type: "stage_progress",
-					relativeCallDir,
-					requestedLoops: loops,
-					completedLoops: manifest.completedLoops,
-					message: `Report missing headings — retrying (attempt ${attempt + 1}/${FINAL_STAGE_MAX_RETRIES})`,
-					stageName: "report",
-					stageStatus: "pending",
-				});
-			} else {
-				throw error;
-			}
+/** Stages from `startLoop` to the end, plus the success/failure bookkeeping shared by new and resumed runs. */
+async function executeStages(ctx: RunContext, options: { bootstrap: boolean; startLoop: number; initialScore?: number }): Promise<WorkflowRunResult> {
+	const { cwd, workspace, manifest, loops, relativeCallDir } = ctx;
+	const { language } = manifest;
+	const t = messages(language);
+	let latestScore = options.initialScore;
+	try {
+		if (options.bootstrap) {
+			manifest.initialRandomNumber = generateRandomNumber();
+			manifest.directivePolicy = determineDirectivePolicy(manifest.initialRandomNumber);
+			await save(ctx);
+			await runBootstrapStage(ctx, manifest.initialRandomNumber, manifest.directivePolicy);
 		}
-	}
 
-	// F2 fix: Retry checklist stage with heading reinforcement on validation failure.
-	const baseChecklistPrompt = [
-		buildChecklistUserPrompt({ cwd, workspace, requestedLoops: loops, completedLoops: manifest.completedLoops }),
-		promptContext,
-	].filter(Boolean).join("\n\n");
-
-	let lastChecklistError: StageValidationError | undefined;
-	for (let attempt = 1; attempt <= FINAL_STAGE_MAX_RETRIES; attempt++) {
-		try {
-			await runManagedStage({
-				cwd,
-				protectedRoots: [workspace.callDir],
-				modelPattern,
-				thinkingLevelControl,
-				record: manifest.checklist,
-				stageName: "checklist",
-				requestedLoops: loops,
-				completedLoops: manifest.completedLoops,
-				relativeCallDir,
-				systemPrompt: CHECKLIST_SYSTEM_PROMPT,
-				userPrompt: attempt === 1 ? baseChecklistPrompt : `${baseChecklistPrompt}\n\n${buildMissingHeadingReinforcement(lastChecklistError!.message)}`,
-				manifest,
-				manifestPath,
-				onStatus,
-				onEvent,
-				statusMessage: `Generating action checklist: CHECKLIST.md`,
-				userPromptTransport: "stdin",
-				runtimeControl,
-				invocation,
-				resultValidator: (result) => {
-					const validation = validateChecklistArtifact(result.text);
-					if (!validation.passed) {
-						throw new StageValidationError(`CHECKLIST.md is missing required heading(s): ${validation.missingHeadings.join(", ")}`, result);
-					}
-				},
-				persistResult: async (result) => {
-					await writeMarkdownFile(workspace.rootFiles.checklist, result.text);
-				},
-			});
-			break;
-		} catch (error) {
-			if (error instanceof StageValidationError && attempt < FINAL_STAGE_MAX_RETRIES) {
-				lastChecklistError = error;
-				markStagePending(manifest.checklist);
-				await saveManifest(manifestPath, manifest);
-				onStatus?.(`⚠ Checklist missing headings — retrying (attempt ${attempt + 1}/${FINAL_STAGE_MAX_RETRIES})...`);
-				emitWorkflowEvent(onEvent, {
-					type: "stage_progress",
-					relativeCallDir,
-					requestedLoops: loops,
-					completedLoops: manifest.completedLoops,
-					message: `Checklist missing headings — retrying (attempt ${attempt + 1}/${FINAL_STAGE_MAX_RETRIES})`,
-					stageName: "checklist",
-					stageStatus: "pending",
-				});
-			} else {
-				throw error;
-			}
+		for (let loopNumber = options.startLoop; loopNumber <= loops; loopNumber += 1) {
+			latestScore = await runLoop(ctx, loopNumber) ?? latestScore;
 		}
+
+		ctx.runtimeControl?.ensureNotStopped();
+		const finalPromptOptions = { cwd, workspace, requestedLoops: loops, completedLoops: manifest.completedLoops };
+		await runDocumentStage(ctx, {
+			record: manifest.report,
+			stageName: "report",
+			file: workspace.rootFiles.report,
+			systemPrompt: reportSystemPrompt(promptProfile(ctx)),
+			userPrompt: withPromptContext(ctx, buildReportUserPrompt(finalPromptOptions)),
+			statusMessage: t.progress.report,
+			validate: (text) => validateReportArtifact(text, language),
+		});
+		await runDocumentStage(ctx, {
+			record: manifest.checklist,
+			stageName: "checklist",
+			file: workspace.rootFiles.checklist,
+			systemPrompt: checklistSystemPrompt(promptProfile(ctx)),
+			userPrompt: withPromptContext(ctx, buildChecklistUserPrompt(finalPromptOptions)),
+			statusMessage: t.progress.checklist,
+			validate: (text) => validateChecklistArtifact(text, language),
+		});
+
+		// O4 fix: workflow_completed is emitted only after report and checklist.
+		manifest.status = "success";
+		manifest.completedAt = new Date().toISOString();
+		await save(ctx);
+		const message = t.progress.workflowCompleted(relativeCallDir);
+		ctx.onStatus?.(message);
+		emit(ctx, { type: "workflow_completed", message, score: latestScore });
+		return { callDir: workspace.callDir, relativeCallDir, manifest, latestScore };
+	} catch (error) {
+		manifest.status = "failed";
+		manifest.completedAt = new Date().toISOString();
+		manifest.lastError = error instanceof Error ? error.message : String(error);
+		await save(ctx);
+		const message = t.progress.workflowFailed(manifest.lastError);
+		ctx.onStatus?.(message);
+		emit(ctx, { type: "workflow_failed", message, isError: true });
+		throw error;
 	}
 }
 
@@ -1124,7 +834,7 @@ async function ensureAuxiliaryManifestFiles(cwd: string, manifest: WorkflowManif
 
 async function seedResumedWorkspace(options: {
 	cwd: string;
-	workspace: Awaited<ReturnType<typeof prepareCallWorkspace>>;
+	workspace: CallWorkspace;
 	manifest: WorkflowManifest;
 	analysis: ResumeSourceAnalysis;
 	workaroundInstructions: string;
@@ -1133,7 +843,7 @@ async function seedResumedWorkspace(options: {
 	const { cwd, workspace, manifest, analysis, workaroundInstructions, finalLoopCount } = options;
 	const sourceCallDir = analysis.sourceCallDir;
 	const resumeContextPath = path.join(workspace.callDir, "RESUME_CONTEXT.md");
-	await writeMarkdownFile(resumeContextPath, buildResumeContextDocument(analysis, workaroundInstructions, finalLoopCount));
+	await writeMarkdownFile(resumeContextPath, buildResumeContextDocument(analysis, workaroundInstructions, finalLoopCount, manifest.language));
 	const relativeResumeContextPath = toProjectRelativePath(cwd, resumeContextPath);
 	manifest.auxiliaryFiles.resumeContext = relativeResumeContextPath;
 
@@ -1221,206 +931,72 @@ async function seedResumedWorkspace(options: {
 	return relativeResumeContextPath;
 }
 
-export async function runIdeaRefinementResumeWorkflow(input: WorkflowResumeInput): Promise<WorkflowResumeResult> {
-	const { cwd, sourceCallSpecifier, finalLoopCount, workaroundInstructions, modelPattern, thinkingLevel, onStatus, onEvent, runtimeControl, invocation } = input;
-	assertValidLoopCount(finalLoopCount, "final loop target");
-	runtimeControl?.ensureNotStopped();
-	const analysis = await analyzeFailedRunForResume(cwd, sourceCallSpecifier);
-	if (finalLoopCount < analysis.lastConsistentLoop) {
-		throw new Error(`Final loop target ${finalLoopCount} is lower than the last consistent loop ${analysis.lastConsistentLoop}.`);
-		}
+async function createRunContext(input: WorkflowInputBase, loops: number, language: Language, assumptions: string[]): Promise<RunContext> {
+	const { cwd, modelPattern, thinkingLevel, onStatus, onEvent, runtimeControl, invocation } = input;
 	const { callNumber, workspace } = await allocateCallWorkspace(cwd);
-	const relativeCallDir = toProjectRelativePath(cwd, workspace.callDir);
-	const manifest = createInitialManifest({
-		cwd,
-		workspace,
-		callNumber,
-		requestedLoops: finalLoopCount,
-		model: modelPattern,
-		thinkingLevel,
-		assumptions: [
-			...WORKFLOW_ASSUMPTIONS,
-			`Resume flow seeded from ${analysis.sourceRelativeCallDir}.`,
-			`Resume failure category: ${analysis.failureCategory}.`,
-		],
-	});
+	const manifest = createInitialManifest({ cwd, workspace, callNumber, requestedLoops: loops, model: modelPattern, thinkingLevel, assumptions, language });
 	await ensureAuxiliaryManifestFiles(cwd, manifest);
-
-	const resumeContextRelativePath = await seedResumedWorkspace({
+	return {
 		cwd,
 		workspace,
 		manifest,
-		analysis,
-		workaroundInstructions,
-		finalLoopCount,
-	});
-	const promptContext = buildResumePromptContext(analysis, workaroundInstructions, finalLoopCount, resumeContextRelativePath);
-	await saveManifest(workspace.rootFiles.manifest, manifest);
-	emitWorkflowEvent(onEvent, {
-		type: "workflow_started",
-		relativeCallDir,
-		requestedLoops: finalLoopCount,
-		completedLoops: manifest.completedLoops,
-		message: `Resume workflow started in ${relativeCallDir} from ${analysis.sourceRelativeCallDir}`,
-	});
+		relativeCallDir: toProjectRelativePath(cwd, workspace.callDir),
+		loops,
+		policy: createModelPolicy({
+			backend: (invocation?.backend ?? piBackend).name,
+			model: modelPattern,
+			thinkingLevel,
+			loadExtensions: input.loadExtensions,
+			fallbackModels: input.fallbackModels,
+			retryDelaysMs: input.retryDelaysMs,
+		}),
+		promptContext: [],
+		onStatus,
+		onEvent,
+		runtimeControl,
+		invocation,
+	};
+}
 
-	let latestScore = analysis.lastConsistentScore;
-	const thinkingLevelControl = createThinkingLevelControl(thinkingLevel);
-	try {
-		if (!analysis.canSkipBootstrap) {
-			const initialRandomNumber = generateRandomNumber();
-			const directivePolicy: DirectivePolicy = determineDirectivePolicy(initialRandomNumber);
-			manifest.initialRandomNumber = initialRandomNumber;
-			manifest.directivePolicy = directivePolicy;
-			await saveManifest(workspace.rootFiles.manifest, manifest);
-			await runBootstrapStage({
-				cwd, workspace, loops: finalLoopCount, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
-				onStatus, onEvent, runtimeControl, invocation,
-				randomNumber: initialRandomNumber, policy: directivePolicy, promptContext,
-			});
-		}
-
-		for (let loopNumber = analysis.recommendedStartLoop; loopNumber <= finalLoopCount; loopNumber += 1) {
-			const { score } = await runLoop({
-				cwd, workspace, loopNumber, loops: finalLoopCount, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
-				onStatus, onEvent, runtimeControl, invocation, promptContext,
-			});
-			if (typeof score === "number") latestScore = score;
-		}
-
-		await runFinalStages({
-			cwd, workspace, loops: finalLoopCount, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
-			onStatus, onEvent, runtimeControl, invocation, promptContext,
-		});
-
-		manifest.status = "success";
-		manifest.completedAt = new Date().toISOString();
-		await saveManifest(workspace.rootFiles.manifest, manifest);
-		onStatus?.(`Resume workflow completed in ${relativeCallDir}`);
-		emitWorkflowEvent(onEvent, {
-			type: "workflow_completed",
-			relativeCallDir,
-			requestedLoops: finalLoopCount,
-			completedLoops: manifest.completedLoops,
-			message: `Resume workflow completed in ${relativeCallDir}`,
-			score: latestScore,
-		});
-
-		return {
-			callDir: workspace.callDir,
-			relativeCallDir,
-			manifest,
-			latestScore,
-			resumeAnalysis: analysis,
-		};
-	} catch (error) {
-		manifest.status = "failed";
-		manifest.completedAt = new Date().toISOString();
-		manifest.lastError = error instanceof Error ? error.message : String(error);
-		await saveManifest(workspace.rootFiles.manifest, manifest);
-		onStatus?.(`Resume workflow failed: ${manifest.lastError}`);
-		emitWorkflowEvent(onEvent, {
-			type: "workflow_failed",
-			relativeCallDir,
-			requestedLoops: finalLoopCount,
-			completedLoops: manifest.completedLoops,
-			message: `Resume workflow failed: ${manifest.lastError}`,
-			isError: true,
-		});
-		throw error;
+export async function runIdeaRefinementResumeWorkflow(input: WorkflowResumeInput): Promise<WorkflowResumeResult> {
+	const { cwd, sourceCallSpecifier, finalLoopCount, workaroundInstructions, runtimeControl } = input;
+	runtimeControl?.ensureNotStopped();
+	const analysis = await analyzeFailedRunForResume(cwd, sourceCallSpecifier, runtimeControl?.language);
+	const { language } = analysis.sourceManifest;
+	const t = messages(language);
+	assertValidLoopCount(finalLoopCount, "finalLoops", language);
+	if (finalLoopCount < analysis.lastConsistentLoop) {
+		throw new Error(t.errors.finalBelowConsistent(finalLoopCount, analysis.lastConsistentLoop));
 	}
+	const ctx = await createRunContext(input, finalLoopCount, language, [
+		...WORKFLOW_ASSUMPTIONS,
+		`Resume flow seeded from ${analysis.sourceRelativeCallDir}.`,
+		`Resume failure category: ${analysis.failureCategory}.`,
+	]);
+	const resumeContextPath = await seedResumedWorkspace({ cwd, workspace: ctx.workspace, manifest: ctx.manifest, analysis, workaroundInstructions, finalLoopCount });
+	ctx.promptContext.push(buildResumePromptContext(analysis, workaroundInstructions, finalLoopCount, resumeContextPath));
+	await save(ctx);
+	emit(ctx, {
+		type: "workflow_started",
+		message: t.progress.resumeStarted(ctx.relativeCallDir, analysis.sourceRelativeCallDir),
+		carriedForward: analysis.canSkipBootstrap ? ["bootstrap"] : [],
+		score: analysis.lastConsistentScore,
+	});
+	const result = await executeStages(ctx, {
+		bootstrap: !analysis.canSkipBootstrap,
+		startLoop: analysis.recommendedStartLoop,
+		initialScore: analysis.lastConsistentScore,
+	});
+	return { ...result, resumeAnalysis: analysis };
 }
 
 export async function runIdeaRefinementWorkflow(input: WorkflowRunInput): Promise<WorkflowRunResult> {
-	const { cwd, idea, loops, modelPattern, thinkingLevel, onStatus, onEvent, runtimeControl, invocation } = input;
-	assertValidLoopCount(loops, "requested loops");
+	const { idea, loops, language = DEFAULT_LANGUAGE, runtimeControl } = input;
+	assertValidLoopCount(loops, "requestedLoops", language);
 	runtimeControl?.ensureNotStopped();
-	const { callNumber, workspace } = await allocateCallWorkspace(cwd);
-	const relativeCallDir = toProjectRelativePath(cwd, workspace.callDir);
-	const manifest = createInitialManifest({
-		cwd,
-		workspace,
-		callNumber,
-		requestedLoops: loops,
-		model: modelPattern,
-		thinkingLevel,
-		assumptions: WORKFLOW_ASSUMPTIONS,
-	});
-	await ensureAuxiliaryManifestFiles(cwd, manifest);
-
-	await writeMarkdownFile(workspace.rootFiles.idea, idea);
-	await saveManifest(workspace.rootFiles.manifest, manifest);
-	emitWorkflowEvent(onEvent, {
-		type: "workflow_started",
-		relativeCallDir,
-		requestedLoops: loops,
-		completedLoops: 0,
-		message: `Workflow started in ${relativeCallDir}`,
-	});
-
-	let latestScore: number | undefined;
-	const thinkingLevelControl = createThinkingLevelControl(thinkingLevel);
-
-	try {
-		const initialRandomNumber = generateRandomNumber();
-		const directivePolicy: DirectivePolicy = determineDirectivePolicy(initialRandomNumber);
-		manifest.initialRandomNumber = initialRandomNumber;
-		manifest.directivePolicy = directivePolicy;
-		await saveManifest(workspace.rootFiles.manifest, manifest);
-
-		await runBootstrapStage({
-			cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
-			onStatus, onEvent, runtimeControl, invocation,
-			randomNumber: initialRandomNumber, policy: directivePolicy,
-		});
-
-		for (let loopNumber = 1; loopNumber <= loops; loopNumber += 1) {
-			const { score } = await runLoop({
-				cwd, workspace, loopNumber, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
-				onStatus, onEvent, runtimeControl, invocation,
-			});
-			if (typeof score === "number") latestScore = score;
-		}
-
-		await runFinalStages({
-			cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir,
-			onStatus, onEvent, runtimeControl, invocation,
-		});
-
-		// O4 fix: workflow_completed emitted AFTER report and checklist stages complete
-		manifest.status = "success";
-		manifest.completedAt = new Date().toISOString();
-		await saveManifest(workspace.rootFiles.manifest, manifest);
-		onStatus?.(`Workflow completed in ${relativeCallDir}`);
-		emitWorkflowEvent(onEvent, {
-			type: "workflow_completed",
-			relativeCallDir,
-			requestedLoops: loops,
-			completedLoops: manifest.completedLoops,
-			message: `Workflow completed in ${relativeCallDir}`,
-			score: latestScore,
-		});
-
-		return {
-			callDir: workspace.callDir,
-			relativeCallDir,
-			manifest,
-			latestScore,
-		};
-	} catch (error) {
-		manifest.status = "failed";
-		manifest.completedAt = new Date().toISOString();
-		manifest.lastError = error instanceof Error ? error.message : String(error);
-		await saveManifest(workspace.rootFiles.manifest, manifest);
-		onStatus?.(`Workflow failed: ${manifest.lastError}`);
-		emitWorkflowEvent(onEvent, {
-			type: "workflow_failed",
-			relativeCallDir,
-			requestedLoops: loops,
-			completedLoops: manifest.completedLoops,
-			message: `Workflow failed: ${manifest.lastError}`,
-			isError: true,
-		});
-		throw error;
-	}
+	const ctx = await createRunContext(input, loops, language, WORKFLOW_ASSUMPTIONS);
+	await writeMarkdownFile(ctx.workspace.rootFiles.idea, idea);
+	await save(ctx);
+	emit(ctx, { type: "workflow_started", message: messages(language).progress.workflowStarted(ctx.relativeCallDir) });
+	return executeStages(ctx, { bootstrap: true, startLoop: 1 });
 }

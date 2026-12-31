@@ -29,13 +29,13 @@ const GUARD_EXTENSION_PATH = resolveGuardExtensionPath();
 const STDIN_USER_PROMPT_PREAMBLE = "Use the piped stdin content as the primary user prompt.";
 
 export function buildPiArgs(options: StageRequest): string[] {
-	const { tempPromptPath, userPrompt, model, thinkingLevel, userPromptTransport = "argv" } = options;
+	const { tempPromptPath, userPrompt, model, thinkingLevel, userPromptTransport = "argv", loadExtensions = false } = options;
 	const args = [
 		"--mode",
 		"json",
 		"-p",
 		"--no-session",
-		"--no-extensions",
+		...(loadExtensions ? [] : ["--no-extensions"]),
 		"--extension",
 		GUARD_EXTENSION_PATH,
 		"--append-system-prompt",
@@ -73,7 +73,18 @@ function shouldPersistStdoutLogLine(line: string): boolean {
 	return KEEP_RE.test(line);
 }
 
+const TOOL_CONTRACT = `Tool-use contract:
+- Prefer read.
+- Use bash only when a path is unclear or a directory listing is required.
+- Valid tool payloads:
+  - read => {"path":"relative/or/absolute/path"}
+  - bash => {"command":"ls <path>"} or {"command":"tree <path>"}
+- Use one simple bash command per call. Do not chain commands.
+- If a tool call fails, fix the payload and retry once.`;
+
 export const piBackend: StageBackend = {
+	name: "pi",
+	toolContract: TOOL_CONTRACT,
 	buildArgs: buildPiArgs,
 	resolveInvocation: getPiInvocation,
 	keepLogLine: shouldPersistStdoutLogLine,

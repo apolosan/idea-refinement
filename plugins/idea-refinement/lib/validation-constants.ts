@@ -3,19 +3,8 @@
  * Extracted to avoid duplication between response-validator.ts and validator-check.ts.
  */
 
-export const REQUIRED_SECTIONS = [
-	"Loop framing",
-	"Focused loop diagnosis",
-	"Minimum alternatives matrix",
-	"Current state vs. proposed state",
-	"Iteration decision",
-	"Explicit discards of this iteration",
-	"Next focuses",
-];
-
-export const EPISTEMIC_TAGS = ["[FACT]", "[INFERENCE]", "[HYPOTHESIS]", "[PROPOSAL]", "[DECISION]", "[RISK]"];
-
-export const DECISION_TERMS = ["Keep", "Adjust", "Discard", "Test later"];
+/** Keys of `artifacts.responseSections` (i18n.ts) that a valid RESPONSE.md must contain. */
+export const REQUIRED_SECTIONS = ["framing", "diagnosis", "matrix", "comparison", "decision", "discards", "nextFocuses"] as const;
 
 /** Minimum non-empty lines for a valid response */
 export const MIN_LINE_COUNT = 50;

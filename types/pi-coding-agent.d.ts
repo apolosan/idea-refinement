@@ -2,11 +2,12 @@
 // Kept manually; update when the peer dependency evolves.
 
 declare module "@mariozechner/pi-coding-agent" {
-	export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+	export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 	export interface ExtensionUIContext {
 		editor(title: string, defaultValue: string): Promise<string | undefined>;
 		input(title: string, defaultValue?: string): Promise<string | undefined>;
+		select?(title: string, options: string[]): Promise<string | undefined>;
 		confirm?(title: string, message: string): Promise<boolean>;
 		notify(message: string, level: "info" | "warning" | "error"): void;
 		setStatus(key: string, value: string | undefined): void;
@@ -28,6 +29,11 @@ declare module "@mariozechner/pi-coding-agent" {
 		model?: {
 			provider: string;
 			id: string;
+			api?: string;
+			input?: string[];
+		};
+		modelRegistry?: {
+			getRegisteredProviderIds?(): readonly string[];
 		};
 	}
 

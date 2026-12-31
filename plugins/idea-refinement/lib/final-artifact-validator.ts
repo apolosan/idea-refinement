@@ -1,33 +1,12 @@
+import { DEFAULT_LANGUAGE, messages, type Language } from "./i18n.ts";
+
 export interface FinalArtifactValidationResult {
 	passed: boolean;
 	missingHeadings: string[];
 }
 
-const REPORT_REQUIRED_HEADINGS = [
-	"# Investigation Report",
-	"## Executive summary",
-	"## Context and investigation object",
-	"## Applied methodology",
-	"## Main findings (by criterion)",
-	"## Score evolution (consolidated scoreboard)",
-	"## Firm decisions and active hypotheses",
-	"## Identified risks and mitigations",
-	"## Final recommendations",
-	"## Cross-references (artifacts by loop)",
-];
-
-const CHECKLIST_REQUIRED_HEADINGS = [
-	"# Action Checklist",
-	"## Immediate actions (P0)",
-	"## Short-term actions (P1)",
-	"## Medium-term actions (P2)",
-	"## Long-term actions (P3)",
-	"## Dependencies between actions",
-	"## Acceptance criteria per action",
-];
-
 function normalizeLine(line: string): string {
-	return line.replace(/\s+/g, " ").trim().toLowerCase();
+	return line.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function validateRequiredHeadings(text: string, requiredHeadings: readonly string[]): FinalArtifactValidationResult {
@@ -39,10 +18,10 @@ function validateRequiredHeadings(text: string, requiredHeadings: readonly strin
 	};
 }
 
-export function validateReportArtifact(text: string): FinalArtifactValidationResult {
-	return validateRequiredHeadings(text, REPORT_REQUIRED_HEADINGS);
+export function validateReportArtifact(text: string, language: Language = DEFAULT_LANGUAGE): FinalArtifactValidationResult {
+	return validateRequiredHeadings(text, messages(language).artifacts.reportHeadings);
 }
 
-export function validateChecklistArtifact(text: string): FinalArtifactValidationResult {
-	return validateRequiredHeadings(text, CHECKLIST_REQUIRED_HEADINGS);
+export function validateChecklistArtifact(text: string, language: Language = DEFAULT_LANGUAGE): FinalArtifactValidationResult {
+	return validateRequiredHeadings(text, messages(language).artifacts.checklistHeadings);
 }

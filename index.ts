@@ -1,20 +1,23 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { runSession, type RunPresenter } from "./plugins/idea-refinement/lib/run-session.ts";
-import { buildIdeaRefinementStatusLine, buildIdeaRefinementWidgetLines } from "./plugins/idea-refinement/lib/ui-monitor.ts";
+import type { Tone } from "./plugins/idea-refinement/lib/bars.ts";
+import { configFromEnv } from "./plugins/idea-refinement/lib/config.ts";
+import { LANGUAGES, messages, suggestLanguage, type Language, type Messages } from "./plugins/idea-refinement/lib/i18n.ts";
 import { posixJobControlSupported } from "./plugins/idea-refinement/lib/platform-support.ts";
-import { WorkflowRuntimeControl } from "./plugins/idea-refinement/lib/workflow-runtime-control.ts";
-import { analyzeFailedRunForResume, runIdeaRefinementResumeWorkflow, runIdeaRefinementWorkflow } from "./plugins/idea-refinement/lib/workflow.ts";
+import { progressSummary, renderProgress } from "./plugins/idea-refinement/lib/progress-view.ts";
+import { runSession, type RunPresenter } from "./plugins/idea-refinement/lib/run-session.ts";
+import type { ResumeSourceAnalysis } from "./plugins/idea-refinement/lib/types.ts";
+import { shouldUseUnicode } from "./plugins/idea-refinement/lib/ui-monitor.ts";
 import { parsePositiveInteger } from "./plugins/idea-refinement/lib/validation.ts";
 import { runResponseValidatorCheck } from "./plugins/idea-refinement/lib/validator-check.ts";
-import { LOOP_COUNT_HARD_LIMIT, LOOP_COUNT_SOFT_CONFIRM_THRESHOLD } from "./plugins/idea-refinement/lib/workflow-limits.ts";
+import { LOOP_COUNT_HARD_LIMIT, LOOP_COUNT_SOFT_CONFIRM_THRESHOLD, stageCount } from "./plugins/idea-refinement/lib/workflow-limits.ts";
+import { WorkflowRuntimeControl } from "./plugins/idea-refinement/lib/workflow-runtime-control.ts";
+import { analyzeFailedRunForResume, formatResumeAnalysis, runIdeaRefinementResumeWorkflow, runIdeaRefinementWorkflow } from "./plugins/idea-refinement/lib/workflow.ts";
 
 const STATUS_KEY = "idea-refinement";
 const WIDGET_KEY = "idea-refinement-monitor";
-const STATUS_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const PAUSE_SHORTCUT = "ctrl+alt+p";
 const STOP_SHORTCUT = "ctrl+alt+x";
-const FIXED_STAGE_COUNT = 3;
-const STAGES_PER_LOOP = 2;
+const WORKING_MESSAGE_LIMIT = 120;
 const ESTIMATED_MINUTES_PER_LOOP_MIN = 3;
 const ESTIMATED_MINUTES_PER_LOOP_MAX = 6;
 
@@ -32,163 +35,97 @@ const defaultIdeaRefinementExtensionDeps: IdeaRefinementExtensionDeps = {
 	runResponseValidatorCheck,
 };
 
-async function collectIdea(args: string, ctx: ExtensionCommandContext): Promise<string | undefined> {
-	const inlineIdea = args.trim();
-	if (inlineIdea.length > 0) {
-		return inlineIdea;
-	}
-
-	const editorResult = await ctx.ui.editor("Describe the idea to be refined", "");
-	const idea = editorResult?.trim();
-	return idea && idea.length > 0 ? idea : undefined;
+async function collectIdea(args: string, ctx: ExtensionCommandContext, t: Messages): Promise<string | undefined> {
+	return args.trim() || (await ctx.ui.editor(t.host.ideaTitle, ""))?.trim() || undefined;
 }
 
-function describeLoopExecutionEstimate(loops: number): { stageCount: number; minMinutes: number; maxMinutes: number } {
-	const stageCount = FIXED_STAGE_COUNT + (loops * STAGES_PER_LOOP);
-	return {
-		stageCount,
-		minMinutes: loops * ESTIMATED_MINUTES_PER_LOOP_MIN,
-		maxMinutes: loops * ESTIMATED_MINUTES_PER_LOOP_MAX,
-	};
+/** The suggested language comes first in the list. */
+async function collectLanguage(ctx: ExtensionCommandContext, suggested: Language): Promise<Language | undefined> {
+	if (typeof ctx.ui.select !== "function") return suggested;
+	const options = [suggested, ...LANGUAGES.filter((language) => language !== suggested)];
+	const names = options.map((language) => messages(language).languageName);
+	const choice = await ctx.ui.select(messages(suggested).host.languageTitle, names);
+	return choice === undefined ? undefined : options[names.indexOf(choice)];
 }
 
-async function confirmLoopCountIfNeeded(ctx: ExtensionCommandContext, loops: number): Promise<boolean> {
+async function confirmLoopCountIfNeeded(ctx: ExtensionCommandContext, loops: number, t: Messages): Promise<boolean> {
 	if (loops > LOOP_COUNT_HARD_LIMIT) {
-		ctx.ui.notify(`Loop count ${loops} exceeds the hard limit of ${LOOP_COUNT_HARD_LIMIT}. Choose a smaller value.`, "warning");
+		ctx.ui.notify(t.host.loopsTooMany(loops, LOOP_COUNT_HARD_LIMIT), "warning");
 		return false;
 	}
 	if (loops <= LOOP_COUNT_SOFT_CONFIRM_THRESHOLD) return true;
 
-	const estimate = describeLoopExecutionEstimate(loops);
-	const message = [
-		`This run schedules approximately ${estimate.stageCount} subprocess stages.`,
-		`Expected runtime: roughly ${estimate.minMinutes}-${estimate.maxMinutes} minutes, depending on model/tool activity.`,
-		"Token/cost usage also scales with the number of loops.",
-		"Do you want to continue with this large loop count?",
-	].join("\n");
-
-	if (typeof ctx.ui.confirm === "function") {
-		const confirmed = await ctx.ui.confirm("Large loop count confirmation", message);
-		if (!confirmed) {
-			ctx.ui.notify("Loop count was not confirmed. Choose a smaller value or confirm the large run.", "info");
-		}
-		return confirmed;
-	}
-
-	const fallback = await ctx.ui.input("Type YES to confirm the large loop count", `YES to continue with ${loops} loops`);
-	const confirmed = fallback?.trim().toUpperCase() === "YES";
-	if (!confirmed) {
-		ctx.ui.notify("Loop count was not confirmed. Choose a smaller value or confirm the large run.", "info");
-	}
+	const confirmed = typeof ctx.ui.confirm === "function"
+		? await ctx.ui.confirm(t.host.confirmTitle, t.host.confirmBody(stageCount(loops), loops * ESTIMATED_MINUTES_PER_LOOP_MIN, loops * ESTIMATED_MINUTES_PER_LOOP_MAX))
+		: (await ctx.ui.input(t.host.confirmInput(t.host.confirmWord), t.host.confirmWord))?.trim().toUpperCase() === t.host.confirmWord;
+	if (!confirmed) ctx.ui.notify(t.host.loopsNotConfirmed, "info");
 	return confirmed;
 }
 
-async function collectLoopCount(ctx: ExtensionCommandContext, title = "How many development loops do you want to run?", placeholder = "Enter a positive integer"): Promise<number | undefined> {
-	ctx.ui.notify(
-		"Extension suggestion: 5 to 20 loops usually balances depth with cost and runtime. You may choose another value.",
-		"info",
-	);
+/** Asks until the answer is valid; undefined when the user cancels. */
+async function collectLoopCount(ctx: ExtensionCommandContext, t: Messages, dialog: { title: string; placeholder: string; invalid: string; min: number }): Promise<number | undefined> {
 	while (true) {
-		const input = await ctx.ui.input(title, placeholder);
+		const input = await ctx.ui.input(dialog.title, dialog.placeholder);
 		if (input === undefined) return undefined;
-
 		const parsed = parsePositiveInteger(input);
-		if (parsed === undefined) {
-			ctx.ui.notify("Invalid value. Enter a positive integer.", "warning");
+		if (parsed === undefined || parsed < dialog.min) {
+			ctx.ui.notify(dialog.invalid, "warning");
 			continue;
 		}
-
-		if (await confirmLoopCountIfNeeded(ctx, parsed)) return parsed;
+		if (await confirmLoopCountIfNeeded(ctx, parsed, t)) return parsed;
 	}
 }
 
-async function collectResumeSourceSpecifier(args: string, ctx: ExtensionCommandContext): Promise<string | undefined> {
-	const inline = args.trim();
-	if (inline.length > 0) return inline;
-	const input = await ctx.ui.input("Failed run path or execution index (NN)", "Example: 4 or docs/idea_refinement/artifacts_call_04");
-	const trimmed = input?.trim();
-	return trimmed && trimmed.length > 0 ? trimmed : undefined;
-}
-
-async function collectResumeFinalLoopCount(ctx: ExtensionCommandContext, lastConsistentLoop: number, suggestedFinalLoop: number): Promise<number | undefined> {
-	while (true) {
-		const input = await ctx.ui.input(
-			"Final loop target for resumed execution",
-			`Enter a positive integer >= ${lastConsistentLoop || 1} (suggested: ${suggestedFinalLoop})`,
-		);
-		if (input === undefined) return undefined;
-		const parsed = parsePositiveInteger(input);
-		if (parsed === undefined || parsed < lastConsistentLoop) {
-			ctx.ui.notify(`Invalid value. Enter a positive integer >= ${lastConsistentLoop}.`, "warning");
-			continue;
-		}
-		if (await confirmLoopCountIfNeeded(ctx, parsed)) return parsed;
-	}
-}
-
-function formatResumeAnalysisSummary(analysis: Awaited<ReturnType<typeof analyzeFailedRunForResume>>): string {
-	return [
-		`- Source run: ${analysis.sourceRelativeCallDir}`,
-		`- Failure category: ${analysis.failureCategory}`,
-		`- Failure reason: ${analysis.failureReason ?? "not recorded"}`,
-		`- Last consistent loop: ${analysis.lastConsistentLoop}`,
-		`- Recommended start loop: ${analysis.recommendedStartLoop}`,
-		`- Can skip bootstrap: ${analysis.canSkipBootstrap ? "yes" : "no"}`,
-		`- Missing artifacts: ${analysis.missingArtifacts.length > 0 ? analysis.missingArtifacts.join(", ") : "none"}`,
-	].join("\n");
-}
-
-async function collectResumeInstructions(ctx: ExtensionCommandContext, analysisSummary: string): Promise<string | undefined> {
+async function collectResumeInstructions(ctx: ExtensionCommandContext, analysis: ResumeSourceAnalysis, language: Language): Promise<string | undefined> {
+	const t = messages(language).host;
 	const template = [
-		"# Resume workaround instructions",
+		`# ${t.instructionsTitle}`,
 		"",
-		analysisSummary,
+		...formatResumeAnalysis(analysis, language),
 		"",
-		"## Instructions",
-		"- Describe any workaround instructions, constraints, exclusions, or special handling for the resumed run.",
-		"- Keep the resumed execution anchored to the last consistent loop unless there is explicit new evidence.",
+		`## ${t.instructionsHeading}`,
+		...t.instructionsBody,
 		"",
 	].join("\n");
-	const result = await ctx.ui.editor("Resume workaround instructions", template);
-	const trimmed = result?.trim();
-	return trimmed && trimmed.length > 0 ? trimmed : undefined;
-}
-
-function getCurrentModelPattern(ctx: ExtensionCommandContext): string | undefined {
-	if (!ctx.model) return undefined;
-	return `${ctx.model.provider}/${ctx.model.id}`;
+	return (await ctx.ui.editor(t.instructionsTitle, template))?.trim() || undefined;
 }
 
 function getCurrentThinkingLevel(pi: ExtensionAPI): string | undefined {
 	try {
-		const thinkingLevel = pi.getThinkingLevel?.();
-		return typeof thinkingLevel === "string" && thinkingLevel.length > 0 ? thinkingLevel : undefined;
+		return pi.getThinkingLevel?.() || undefined;
 	} catch {
 		return undefined;
 	}
 }
 
-function buildPauseResumeHelp(isPaused: boolean): string {
-	return isPaused
-		? `Paused • ${PAUSE_SHORTCUT} resume • ${STOP_SHORTCUT} stop`
-		: `${PAUSE_SHORTCUT} pause • ${STOP_SHORTCUT} stop`;
+/** Model settings of the session, passed on to every stage. */
+function sessionModel(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
+	const { provider, id } = ctx.model!;
+	return {
+		modelPattern: `${provider}/${id}`,
+		thinkingLevel: getCurrentThinkingLevel(pi),
+		loadExtensions: ctx.modelRegistry?.getRegisteredProviderIds?.().includes(provider) ?? false,
+	};
 }
 
-function scoreSuffix(score: number | undefined): string {
-	return typeof score === "number" ? ` • final score ${score}/100` : "";
-}
+const THEME_COLORS: Partial<Record<Tone, string>> = { bright: "text", dim: "dim", success: "success", error: "error", accent: "accent" };
 
-function createPiPresenter(ctx: ExtensionCommandContext): RunPresenter {
+function createPiPresenter(ctx: ExtensionCommandContext, language: Language): RunPresenter {
+	const t = messages(language);
+	const paint = (text: string, tone: Tone) => {
+		const color = THEME_COLORS[tone];
+		return color && text && !process.env.NO_COLOR ? ctx.ui.theme.fg(color, text) : text;
+	};
 	let lastWorking: string | undefined;
 	ctx.ui.setWorkingVisible?.(true);
 	return {
-		render(state, frame) {
-			state.spinnerFrame = state.isPaused ? "⏸" : STATUS_SPINNER_FRAMES[frame % STATUS_SPINNER_FRAMES.length];
-			ctx.ui.setStatus(STATUS_KEY, buildIdeaRefinementStatusLine(state));
-			ctx.ui.setWidget(WIDGET_KEY, buildIdeaRefinementWidgetLines(state));
-			const help = buildPauseResumeHelp(state.isPaused === true);
+		render(state, tick) {
+			const lines = renderProgress(state, { language, tick, width: (process.stdout.columns || 80) - 2, unicode: shouldUseUnicode() });
+			ctx.ui.setStatus(STATUS_KEY, progressSummary(state, language));
+			ctx.ui.setWidget(WIDGET_KEY, lines.map((line) => line.map(([text, tone]) => paint(text, tone)).join("")));
+			const help = t.host.shortcutHelp(PAUSE_SHORTCUT, STOP_SHORTCUT, state.isPaused === true);
 			const working = state.currentDetail && !state.isPaused ? `${state.currentDetail} • ${help}` : help;
-			const limited = working.length > 120 ? `${working.slice(0, 117)}...` : working;
+			const limited = working.length > WORKING_MESSAGE_LIMIT ? `${working.slice(0, WORKING_MESSAGE_LIMIT - 1)}…` : working;
 			if (limited === lastWorking) return;
 			lastWorking = limited;
 			ctx.ui.setWorkingMessage?.(limited);
@@ -203,184 +140,133 @@ function createPiPresenter(ctx: ExtensionCommandContext): RunPresenter {
 	};
 }
 
-function handlePauseShortcut(runtimeControl: WorkflowRuntimeControl, runInProgress: boolean, ctx: ExtensionContext): void {
-	if (!runInProgress) {
-		ctx.ui.notify("No idea-refinement workflow is currently running.", "warning");
-		return;
-	}
-	const result = runtimeControl.togglePause();
-	if (result.paused && !posixJobControlSupported()) {
-		ctx.ui.notify(
-			"Pause requested, but SIGSTOP/SIGCONT are not available on this platform. The subprocess may keep running until the stage completes.",
-			"warning",
-		);
-	}
-	ctx.ui.notify(result.message, result.paused ? "warning" : "info");
-}
-
-function handleStopShortcut(runtimeControl: WorkflowRuntimeControl, runInProgress: boolean, ctx: ExtensionContext): void {
-	if (!runInProgress) {
-		ctx.ui.notify("No idea-refinement workflow is currently running.", "warning");
-		return;
-	}
-	const result = runtimeControl.requestStop("Workflow interrupted by user.");
-	ctx.ui.notify(result.message, "warning");
-}
-
 export function createIdeaRefinementExtension(deps: IdeaRefinementExtensionDeps = defaultIdeaRefinementExtensionDeps) {
-return function ideaRefinementExtension(pi: ExtensionAPI) {
-	let runInProgress = false;
-	const runtimeControl = new WorkflowRuntimeControl();
+	return function ideaRefinementExtension(pi: ExtensionAPI) {
+		const config = configFromEnv(process.env);
+		const uiLanguage = config.language ?? suggestLanguage();
+		const ui = messages(uiLanguage);
+		const runtimeControl = new WorkflowRuntimeControl();
+		runtimeControl.language = uiLanguage;
+		let runInProgress = false;
 
-	pi.registerShortcut(PAUSE_SHORTCUT, {
-		description: "Pause or resume the active idea-refinement workflow",
-		handler: async (ctx) => {
-			handlePauseShortcut(runtimeControl, runInProgress, ctx);
-		},
-	});
-
-	pi.registerShortcut(STOP_SHORTCUT, {
-		description: "Stop the active idea-refinement workflow",
-		handler: async (ctx) => {
-			handleStopShortcut(runtimeControl, runInProgress, ctx);
-		},
-	});
-
-	pi.registerCommand("idea-refine-pause", {
-		description: "Pause or resume the active idea-refinement workflow",
-		handler: async (_args, ctx) => {
-			handlePauseShortcut(runtimeControl, runInProgress, ctx);
-		},
-	});
-
-	pi.registerCommand("idea-refine-stop", {
-		description: "Stop the active idea-refinement workflow",
-		handler: async (_args, ctx) => {
-			handleStopShortcut(runtimeControl, runInProgress, ctx);
-		},
-	});
-
-	/** Preflight checks plus the run lock, which also covers the dialogs that collect input. */
-	const withRunLock = (command: string, body: (args: string, ctx: ExtensionCommandContext) => Promise<void>) =>
-		async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
-			if (!ctx.hasUI) {
-				ctx.ui.notify(`/${command} requires interactive mode.`, "error");
-				return;
-			}
-			if (!ctx.model) {
-				ctx.ui.notify(`Select a model before running /${command}.`, "error");
-				return;
-			}
-			if (!ctx.isIdle()) {
-				ctx.ui.notify(`Wait for the current agent to finish before starting /${command}.`, "warning");
-				return;
-			}
-			if (runInProgress) {
-				ctx.ui.notify("An idea-refinement run is already in progress.", "warning");
-				return;
-			}
-			runInProgress = true;
-			try {
-				await body(args, ctx);
-			} finally {
-				runInProgress = false;
-			}
+		const pause = async (ctx: ExtensionContext): Promise<void> => {
+			const result = runtimeControl.togglePause();
+			if (result.paused && !posixJobControlSupported()) ctx.ui.notify(ui.host.pauseUnsupported, "warning");
+			ctx.ui.notify(result.message, result.paused || !runtimeControl.isRunActive() ? "warning" : "info");
 		};
+		const stop = async (ctx: ExtensionContext): Promise<void> => {
+			ctx.ui.notify(runtimeControl.requestStop().message, "warning");
+		};
+		pi.registerShortcut(PAUSE_SHORTCUT, { description: ui.host.describe.pause, handler: pause });
+		pi.registerShortcut(STOP_SHORTCUT, { description: ui.host.describe.stop, handler: stop });
+		pi.registerCommand("idea-refine-pause", { description: ui.host.describe.pause, handler: (_args, ctx) => pause(ctx) });
+		pi.registerCommand("idea-refine-stop", { description: ui.host.describe.stop, handler: (_args, ctx) => stop(ctx) });
 
-	pi.registerCommand("idea-refine", {
-		description: "Runs the forced iterative idea-refinement workflow",
-		handler: withRunLock("idea-refine", async (args, ctx) => {
-			const idea = await collectIdea(args, ctx);
-			if (!idea) {
-				ctx.ui.notify("Run canceled: no idea was provided.", "info");
-				return;
-			}
-			const loops = await collectLoopCount(ctx);
-			if (loops === undefined) {
-				ctx.ui.notify("Run canceled before loop count was defined.", "info");
-				return;
-			}
+		/** Preflight checks plus the run lock, which also covers the dialogs that collect input. */
+		const withRunLock = (command: string, body: (args: string, ctx: ExtensionCommandContext) => Promise<void>) =>
+			async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
+				if (!ctx.hasUI) return ctx.ui.notify(ui.host.needsInteractive(command), "error");
+				if (!ctx.model) return ctx.ui.notify(ui.host.needsModel(command), "error");
+				if (!ctx.isIdle()) return ctx.ui.notify(ui.host.needsIdle(command), "warning");
+				if (runInProgress) return ctx.ui.notify(ui.host.alreadyRunning, "warning");
+				runInProgress = true;
+				try {
+					await body(args, ctx);
+				} finally {
+					runInProgress = false;
+					runtimeControl.language = uiLanguage;
+				}
+			};
 
-			await runSession({
-				cwd: ctx.cwd,
-				requestedLoops: loops,
-				presenter: createPiPresenter(ctx),
-				runtimeControl,
-				validatorCheck: deps.runResponseValidatorCheck,
-				messages: {
-					starting: `Starting /idea-refine with ${loops} loop(s). Shortcuts: ${PAUSE_SHORTCUT} pause/resume, ${STOP_SHORTCUT} stop.`,
-					completed: (dir, score) => `Idea refinement completed: ${dir}${scoreSuffix(score)}`,
-					failed: (reason) => `Idea refinement workflow failed: ${reason}`,
-				},
-				execute: (hooks) => deps.runIdeaRefinementWorkflow({
+		pi.registerCommand("idea-refine", {
+			description: ui.host.describe.run,
+			handler: withRunLock("idea-refine", async (args, ctx) => {
+				const idea = await collectIdea(args, ctx, ui);
+				if (!idea) return ctx.ui.notify(ui.host.noIdea, "info");
+				const language = config.language ?? await collectLanguage(ctx, uiLanguage);
+				if (!language) return ctx.ui.notify(ui.host.noLanguage, "info");
+				const t = messages(language);
+				ctx.ui.notify(t.host.loopsHint, "info");
+				const loops = await collectLoopCount(ctx, t, {
+					title: t.host.loopsTitle,
+					placeholder: t.host.loopsPlaceholder(config.defaultLoops),
+					invalid: t.host.loopsInvalid,
+					min: 1,
+				});
+				if (loops === undefined) return ctx.ui.notify(t.host.noLoops, "info");
+
+				runtimeControl.language = language;
+				await runSession({
 					cwd: ctx.cwd,
-					idea,
-					loops,
-					modelPattern: getCurrentModelPattern(ctx),
-					thinkingLevel: getCurrentThinkingLevel(pi),
-					...hooks,
-				}),
-			});
-		}),
-	});
+					language,
+					requestedLoops: loops,
+					presenter: createPiPresenter(ctx, language),
+					runtimeControl,
+					validatorCheck: deps.runResponseValidatorCheck,
+					startMessage: `${t.host.starting(loops)} ${t.host.shortcuts(PAUSE_SHORTCUT, STOP_SHORTCUT)}`,
+					execute: (hooks) => deps.runIdeaRefinementWorkflow({
+						cwd: ctx.cwd,
+						idea,
+						loops,
+						language,
+						fallbackModels: config.fallbackModels,
+						...sessionModel(pi, ctx),
+						...hooks,
+					}),
+				});
+			}),
+		});
 
-	pi.registerCommand("idea-refine-resume", {
-		description: "Resume a failed idea-refinement run from the last consistent loop using a failed call path or execution index (NN)",
-		handler: withRunLock("idea-refine-resume", async (args, ctx) => {
-			const sourceCallSpecifier = await collectResumeSourceSpecifier(args, ctx);
-			if (!sourceCallSpecifier) {
-				ctx.ui.notify("Resume canceled: no failed run path or execution index was provided.", "info");
-				return;
-			}
+		pi.registerCommand("idea-refine-resume", {
+			description: ui.host.describe.resume,
+			handler: withRunLock("idea-refine-resume", async (args, ctx) => {
+				const sourceCallSpecifier = args.trim() || (await ctx.ui.input(ui.host.resumeSourceTitle, ui.host.resumeSourceExample))?.trim();
+				if (!sourceCallSpecifier) return ctx.ui.notify(ui.host.noResumeSource, "info");
 
-			let analysis: Awaited<ReturnType<typeof analyzeFailedRunForResume>>;
-			try {
-				analysis = await deps.analyzeFailedRunForResume(ctx.cwd, sourceCallSpecifier);
-			} catch (error) {
-				ctx.ui.notify(`Resume analysis failed: ${error instanceof Error ? error.message : String(error)}`, "error");
-				return;
-			}
-			ctx.ui.notify(`Resume analysis ready: ${analysis.sourceRelativeCallDir} • last consistent loop ${analysis.lastConsistentLoop} • ${analysis.failureCategory}`, "info");
+				let analysis: ResumeSourceAnalysis;
+				try {
+					analysis = await deps.analyzeFailedRunForResume(ctx.cwd, sourceCallSpecifier, uiLanguage);
+				} catch (error) {
+					return ctx.ui.notify(ui.host.analysisFailed(error instanceof Error ? error.message : String(error)), "error");
+				}
+				const { lastConsistentLoop, sourceManifest, sourceRelativeCallDir } = analysis;
+				const { language } = sourceManifest;
+				const t = messages(language);
+				ctx.ui.notify(t.host.analysisReady(sourceRelativeCallDir, lastConsistentLoop, analysis.failureCategory), "info");
 
-			const finalLoopCount = await collectResumeFinalLoopCount(
-				ctx,
-				analysis.lastConsistentLoop,
-				Math.max(analysis.sourceManifest.requestedLoops, analysis.lastConsistentLoop),
-			);
-			if (finalLoopCount === undefined) {
-				ctx.ui.notify("Resume canceled before the final loop target was defined.", "info");
-				return;
-			}
-			const workaroundInstructions = await collectResumeInstructions(ctx, formatResumeAnalysisSummary(analysis));
-			if (!workaroundInstructions) {
-				ctx.ui.notify("Resume canceled: workaround instructions were not provided.", "info");
-				return;
-			}
+				const min = Math.max(lastConsistentLoop, 1);
+				const finalLoopCount = await collectLoopCount(ctx, t, {
+					title: t.host.finalLoopsTitle,
+					placeholder: t.host.finalLoopsPlaceholder(min, Math.max(sourceManifest.requestedLoops, min)),
+					invalid: t.host.finalLoopsInvalid(min),
+					min,
+				});
+				if (finalLoopCount === undefined) return ctx.ui.notify(t.host.noFinalLoops, "info");
+				const workaroundInstructions = await collectResumeInstructions(ctx, analysis, language);
+				if (!workaroundInstructions) return ctx.ui.notify(t.host.noInstructions, "info");
 
-			await runSession({
-				cwd: ctx.cwd,
-				requestedLoops: finalLoopCount,
-				presenter: createPiPresenter(ctx),
-				runtimeControl,
-				validatorCheck: deps.runResponseValidatorCheck,
-				messages: {
-					starting: `Starting /idea-refine-resume from ${analysis.sourceRelativeCallDir} to loop ${finalLoopCount}. Shortcuts: ${PAUSE_SHORTCUT} pause/resume, ${STOP_SHORTCUT} stop.`,
-					completed: (dir, score) => `Idea refinement resume completed: ${dir}${scoreSuffix(score)}`,
-					failed: (reason) => `Idea refinement resume failed: ${reason}`,
-				},
-				execute: (hooks) => deps.runIdeaRefinementResumeWorkflow({
+				runtimeControl.language = language;
+				await runSession({
 					cwd: ctx.cwd,
-					sourceCallSpecifier,
-					finalLoopCount,
-					workaroundInstructions,
-					modelPattern: getCurrentModelPattern(ctx),
-					thinkingLevel: getCurrentThinkingLevel(pi),
-					...hooks,
-				}),
-			});
-		}),
-	});
-};
+					language,
+					requestedLoops: finalLoopCount,
+					presenter: createPiPresenter(ctx, language),
+					runtimeControl,
+					validatorCheck: deps.runResponseValidatorCheck,
+					startMessage: `${t.host.resuming(sourceRelativeCallDir, finalLoopCount)} ${t.host.shortcuts(PAUSE_SHORTCUT, STOP_SHORTCUT)}`,
+					execute: (hooks) => deps.runIdeaRefinementResumeWorkflow({
+						cwd: ctx.cwd,
+						sourceCallSpecifier,
+						finalLoopCount,
+						workaroundInstructions,
+						fallbackModels: config.fallbackModels,
+						...sessionModel(pi, ctx),
+						...hooks,
+					}),
+				});
+			}),
+		});
+	};
 }
 
 export default createIdeaRefinementExtension();

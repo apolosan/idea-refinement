@@ -1,3 +1,5 @@
+import { WorkflowError } from "./errors.ts";
+
 export interface ExtractMarkedSectionsOptions {
 	/**
 	 * Recovery mode for diagnostics/raw-attempt handling. When true, the parser can infer
@@ -273,6 +275,7 @@ export function extractMarkedSections(rawText: string, fileNames: string[], opti
 				);
 			}
 		}
+		let markerless = false;
 		const markerKeywords = [...missing, ...insufficient.map((i) => i.name)];
 		const primaryKeyword = markerKeywords[0];
 		if (primaryKeyword) {
@@ -280,11 +283,12 @@ export function extractMarkedSections(rawText: string, fileNames: string[], opti
 			const totalLength = normalized.length;
 			const beginCount = (normalized.match(/<<<BEGIN FILE:/g) || []).length;
 			const endCount = (normalized.match(/<<<END FILE:/g) || []).length;
+			markerless = beginCount === 0 && endCount === 0;
 			parts.push(
 				`[Diagnostic: ${beginCount} begin marker(s), ${endCount} end marker(s) found in ${totalLength} chars. Snippet near "${primaryKeyword}": ${snippet}]`,
 			);
 		}
-		throw new Error(parts.join(" "));
+		throw new WorkflowError("sections", parts.join(" "), { markerless });
 	}
 
 	return sections;

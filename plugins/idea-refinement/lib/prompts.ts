@@ -1,10 +1,11 @@
+import { DEFAULT_LANGUAGE, messages, type Language } from "./i18n.ts";
 import type { CallWorkspace } from "./path-utils.ts";
 import { toProjectRelativePath } from "./path-utils.ts";
 import type { DirectivePolicy } from "./types.ts";
 
 export const WORKFLOW_ASSUMPTIONS = [
-	"Execution starts from /idea-refine in Pi interactive mode.",
-	"The active session model is reused across all workflow stages.",
+	"Execution starts from /idea-refine in Pi or Claude Code.",
+	"The active session model is reused across all workflow stages unless a recorded fallback applies.",
 	"Each run writes to its own docs/idea_refinement/artifacts_call_NN/ directory.",
 	"Agents return text only; the parent extension persists artifacts.",
 	"Subprocess agents may inspect files but must not edit project source code.",
@@ -13,20 +14,28 @@ export const WORKFLOW_ASSUMPTIONS = [
 	"The workflow favors observable, comparable, auditable, and actionable improvement over pseudo-rigor.",
 ];
 
-const TOOL_USE_CONTRACT = `Tool-use contract:
-- Prefer read.
-- Use bash only when a path is unclear or a directory listing is required.
-- Valid tool payloads:
-  - read => {"path":"relative/or/absolute/path"}
-  - bash => {"command":"ls <path>"} or {"command":"tree <path>"}
-- Use one simple bash command per call. Do not chain commands.
-- If a tool call fails, fix the payload and retry once.`;
+/** What changes in a system prompt from run to run. Instructions stay in English; labels come from the catalog. */
+export interface PromptProfile {
+	language: Language;
+	/** Tool payload rules of the agent CLI in use. */
+	toolContract: string;
+}
 
-const EPISTEMIC_CONTRACT = `Epistemic contract:
-- Tag relevant claims as [FACT], [INFERENCE], [HYPOTHESIS], [PROPOSAL], [DECISION], or [RISK].
-- Every [FACT] must cite a file, field, excerpt, observable behavior, or explicit absence of evidence.`;
+function languageRule(language: Language): string {
+	return `Write everything in ${messages(language).languageNameForPrompt}: prose, headings, table headers, and table cells. Keep file names, marker lines, identifiers, paths, code, and literal quotes unchanged.`;
+}
 
-export const INITIAL_ARTIFACTS_SYSTEM_PROMPT = `You create the bootstrap artifacts of the idea-refinement workflow.
+function epistemicContract(language: Language): string {
+	const { tags } = messages(language).artifacts;
+	return `Epistemic contract:
+- Tag relevant claims as ${Object.values(tags).slice(0, -1).join(", ")}, or ${tags.risk}. Use these exact tags.
+- Every ${tags.fact} must cite a file, field, excerpt, observable behavior, or explicit absence of evidence.`;
+}
+
+export function initialArtifactsSystemPrompt({ language, toolContract }: PromptProfile): string {
+	const a = messages(language).artifacts;
+	const { OPTIMIZATION: optimization, "CREATIVITY/EXPLORATION": creativity } = a.policies;
+	return `You create the bootstrap artifacts of the idea-refinement workflow.
 
 Return EXACTLY these six Markdown files inside markers:
 1. DIRECTIVE.md
@@ -39,23 +48,23 @@ Return EXACTLY these six Markdown files inside markers:
 Rules:
 - Read IDEA.md first. Usually that is the only required tool call.
 - Do not save files. Return text only.
-- Write in English.
+- ${languageRule(language)}
 - Keep artifacts compact, operational, evidence-oriented, and non-redundant.
 - Avoid ornamental scoring, ornamental matrices, fake benchmarks, duplicated backlog items, and vague claims.
 - The initial set must create a minimal investigative core, not inflated documentation.
 - DIRECTIVE.md is immutable after this stage.
-- DIRECTIVE.md must contain the exact line: Selected Policy: <OPTIMIZATION|CREATIVITY/EXPLORATION>
-- Choose Selected Policy strictly from the random number:
-  - 1 to 80 => OPTIMIZATION
-  - 81 to 100 => CREATIVITY/EXPLORATION
-- DIRECTIVE.md must always include permanent sections for both OPTIMIZATION and CREATIVITY/EXPLORATION.
+- DIRECTIVE.md must contain the exact line: ${a.selectedPolicy}: <${optimization}|${creativity}>
+- Choose ${a.selectedPolicy} strictly from the random number:
+  - 1 to 80 => ${optimization}
+  - 81 to 100 => ${creativity}
+- DIRECTIVE.md must always include permanent sections for both ${optimization} and ${creativity}.
 - METRICS.md must define 3–5 operational metrics with baseline, formula/scale, collection method, frequency, success threshold, and false-positive risk.
 - BACKLOG.md must be unique, governable, prioritized, and without duplication.
 - Do not add text outside the markers.
 
-${TOOL_USE_CONTRACT}
+${toolContract}
 
-${EPISTEMIC_CONTRACT}
+${epistemicContract(language)}
 
 Machine-parseable marker contract (must hold even if the model is small or imprecise):
 - Use ONLY bare filenames inside markers (e.g. FEEDBACK.md). NEVER put directories or paths inside the marker label.
@@ -91,8 +100,11 @@ Mandatory output contract:
 <<<BEGIN FILE: BACKLOG.md>>>
 ...full content...
 <<<END FILE: BACKLOG.md>>>`;
+}
 
-export const DEVELOPMENT_SYSTEM_PROMPT = `You handle the iterative idea development stage.
+export function developmentSystemPrompt({ language, toolContract }: PromptProfile): string {
+	const a = messages(language).artifacts;
+	return `You handle the iterative idea development stage.
 
 Generate ONLY RESPONSE.md.
 
@@ -108,41 +120,32 @@ Rules:
 - Cost labels such as "low", "medium", or "high" are invalid unless accompanied by scope touched, regression surface, and validation burden.
 - Do not claim metric movement without citing a source ledger or another explicit evidence ledger.
 - In before/after comparisons, the after-state must end in an observable outcome, not a setup step.
-- End with an operational decision, explicit discards, and concrete next focuses.
+- End with an operational decision (${a.decisionTerms.join(", ")}), explicit discards, and concrete next focuses.
 - The loop random number is only a seed for variety or prioritization. It must never override DIRECTIVE.md.
-- RESPONSE.md must not declare a new loop policy from this loop's random number. If it mentions a policy, it must cite the immutable Selected Policy from DIRECTIVE.md.
+- RESPONSE.md must not declare a new loop policy from this loop's random number. If it mentions a policy, it must cite the immutable ${a.selectedPolicy} from DIRECTIVE.md.
 - Never carry forward or infer a policy from a previous loop's random number or prose.
-- Write in English.
+- ${languageRule(language)}
 - Do not include explanations outside the final document.
 
-${TOOL_USE_CONTRACT}
+${toolContract}
 - Most loops should rely on read only.
 - If no external research tool is available, say so briefly in the research section and continue.
 
-${EPISTEMIC_CONTRACT}
+${epistemicContract(language)}
 
 Minimum desired structure for RESPONSE.md:
-# Response
-## Loop framing
-## Focused loop diagnosis
-## Operational questions and applied external research
-## Minimum alternatives matrix
-## Current state vs. proposed state
-## Experiment protocol
-## Iteration decision
-## Explicit discards of this iteration
-## Next focuses`;
-
-
-
-
+${a.responseTitle}
+${Object.values(a.responseSections).map((section) => `## ${section}`).join("\n")}`;
+}
 
 /**
  * Merged evaluate + learning system prompt.
  * Combines evaluation and learning update into a single stage to reduce subprocess spawns.
  * The agent produces FEEDBACK.md, LEARNING.md, and BACKLOG.md in one pass.
  */
-export const EVALUATE_LEARNING_SYSTEM_PROMPT = `You are the combined evaluation and learning-update agent.
+export function evaluateLearningSystemPrompt({ language, toolContract }: PromptProfile): string {
+	const a = messages(language).artifacts;
+	return `You are the combined evaluation and learning-update agent.
 
 Return EXACTLY three Markdown files:
 1. FEEDBACK.md
@@ -157,15 +160,15 @@ Phase 1 — FEEDBACK.md
 - Reject metric claims that do not cite a source ledger or explicit evidence ledger.
 - Reject before/after rows whose after-state stops at setup, preparation, or instrumentation.
 - Reject vague cost labels unless they include scope touched, regression surface, and validation burden.
-- Reject non-decision narrative that avoids keep, adjust, discard, or test later.
+- Reject non-decision narrative that avoids ${a.decisionTerms.join(", ").toLowerCase()}.
 - Evaluate clarity, depth, distinction between alternatives, actionability, and operational cost.
 - Include the exact lines:
-  - Process Rigor score: NN/100
-  - Material Result score: NN/100
-  - Overall score: NN/100
-- The Overall score line must remain machine-parseable: use plain text on its own line (no bold/backticks/HTML wrapping the digits; avoid table-only scoreboards without a plain "Overall score: NN/100" line).
+  - ${a.scores.processRigor}: NN/100
+  - ${a.scores.materialResult}: NN/100
+  - ${a.scores.overall}: NN/100
+- The ${a.scores.overall} line must remain machine-parseable: use plain text on its own line (no bold/backticks/HTML wrapping the digits; avoid table-only scoreboards without a plain "${a.scores.overall}: NN/100" line).
 - NN must be an integer from 1 to 100.
-- Material Result must weigh at least 60% of the final score.
+- ${a.scores.overall} = 60% ${a.scores.materialResult} + 40% ${a.scores.processRigor}, rounded.
 
 Phase 2 — LEARNING.md + BACKLOG.md
 - Read current LEARNING.md, current BACKLOG.md, RESPONSE.md, and the FEEDBACK.md you just wrote.
@@ -173,13 +176,13 @@ Phase 2 — LEARNING.md + BACKLOG.md
 - Keep LEARNING.md short and operational.
 - Keep BACKLOG.md unique, governable, and focused on next loops.
 - Do not rewrite the directive or change project scope.
-- Write in English.
+- ${languageRule(language)}
 - Do not include explanations outside the final documents.
 
-${TOOL_USE_CONTRACT}
+${toolContract}
 - This stage normally needs read only.
 
-${EPISTEMIC_CONTRACT}
+${epistemicContract(language)}
 
 Machine-parseable marker contract (must hold even if the model is small or imprecise):
 - Use ONLY bare filenames inside markers (e.g. FEEDBACK.md). NEVER put directories or paths inside the marker label.
@@ -199,8 +202,11 @@ Mandatory output contract:
 <<<BEGIN FILE: BACKLOG.md>>>
 ...full content...
 <<<END FILE: BACKLOG.md>>>`;
+}
 
-export const REPORT_SYSTEM_PROMPT = `You consolidate the full idea-refinement investigation into REPORT.md.
+export function reportSystemPrompt({ language, toolContract }: PromptProfile): string {
+	const a = messages(language).artifacts;
+	return `You consolidate the full idea-refinement investigation into REPORT.md.
 
 Rules:
 - Read IDEA.md, DIRECTIVE.md, LEARNING.md, CRITERIA.md, DIAGNOSIS.md, METRICS.md, BACKLOG.md, RESPONSE.md, and FEEDBACK.md.
@@ -208,27 +214,21 @@ Rules:
 - Keep every section information-dense, not decorative.
 - Include score evolution across loops when available.
 - Highlight firm decisions, active hypotheses, and pending risks.
-- Write in English.
+- ${languageRule(language)}
 - Return only REPORT.md.
 
-${TOOL_USE_CONTRACT}
+${toolContract}
 - This stage normally needs read only.
 
-${EPISTEMIC_CONTRACT}
+${epistemicContract(language)}
 
 Mandatory structure:
-# Investigation Report
-## Executive summary
-## Context and investigation object
-## Applied methodology
-## Main findings (by criterion)
-## Score evolution (consolidated scoreboard)
-## Firm decisions and active hypotheses
-## Identified risks and mitigations
-## Final recommendations
-## Cross-references (artifacts by loop)`;
+${a.reportHeadings.join("\n")}`;
+}
 
-export const CHECKLIST_SYSTEM_PROMPT = `You generate CHECKLIST.md from the full idea-refinement investigation.
+export function checklistSystemPrompt({ language, toolContract }: PromptProfile): string {
+	const a = messages(language).artifacts;
+	return `You generate CHECKLIST.md from the full idea-refinement investigation.
 
 Rules:
 - Read IDEA.md, DIRECTIVE.md, LEARNING.md, CRITERIA.md, DIAGNOSIS.md, METRICS.md, BACKLOG.md, RESPONSE.md, and FEEDBACK.md.
@@ -236,40 +236,38 @@ Rules:
 - For each item include: action, suggested owner, estimated deadline, dependencies, acceptance criterion, and risk if not executed.
 - Remove duplicate or cosmetic items.
 - Group items by theme or execution phase.
-- Write in English.
+- ${languageRule(language)}
 - Return only CHECKLIST.md.
 
-${TOOL_USE_CONTRACT}
+${toolContract}
 - This stage normally needs read only.
 
-${EPISTEMIC_CONTRACT}
+${epistemicContract(language)}
 
 Mandatory structure:
-# Action Checklist
-## Immediate actions (P0)
-## Short-term actions (P1)
-## Medium-term actions (P2)
-## Long-term actions (P3)
-## Dependencies between actions
-## Acceptance criteria per action`;
+${a.checklistHeadings.join("\n")}`;
+}
 
 export function buildInitialArtifactsUserPrompt(options: {
 	cwd: string;
 	workspace: CallWorkspace;
 	randomNumber: number;
 	policy: DirectivePolicy;
+	language?: Language;
 }): string {
-	const { cwd, workspace, randomNumber, policy } = options;
+	const { cwd, workspace, randomNumber, policy, language = DEFAULT_LANGUAGE } = options;
+	const { policies, selectedPolicy } = messages(language).artifacts;
+	const { OPTIMIZATION: optimization, "CREATIVITY/EXPLORATION": creativity } = policies;
 	const rp = workspace.relativePaths;
 	return [
 		"Current stage: generation of initial artifacts.",
 		`Read the original idea file first: ${rp.idea}`,
 		`Artifacts directory for this call: ${toProjectRelativePath(cwd, workspace.callDir)}`,
 		`Generated random number: ${randomNumber}`,
-		`Primary policy expected by the workflow rule: ${policy}`,
-		"Workflow rule: random numbers 1 to 80 select OPTIMIZATION; random numbers 81 to 100 select CREATIVITY/EXPLORATION.",
-		"In DIRECTIVE.md, ALWAYS include both complete policies (OPTIMIZATION and CREATIVITY/EXPLORATION).",
-		"Use the random number only to mark the active primary policy in the Selected Policy line.",
+		`Primary policy expected by the workflow rule: ${policies[policy]}`,
+		`Workflow rule: random numbers 1 to 80 select ${optimization}; random numbers 81 to 100 select ${creativity}.`,
+		`In DIRECTIVE.md, ALWAYS include both complete policies (${optimization} and ${creativity}).`,
+		`Use the random number only to mark the active primary policy in the ${selectedPolicy} line.`,
 		"Generate DIRECTIVE.md, LEARNING.md, CRITERIA.md, DIAGNOSIS.md, METRICS.md, and BACKLOG.md according to the system contract.",
 	].join("\n");
 }
@@ -281,15 +279,16 @@ export function buildDevelopmentUserPrompt(options: {
 	requestedLoops: number;
 	randomNumber: number;
 	directivePolicy?: DirectivePolicy;
+	language?: Language;
 }): string {
-	const { workspace, loopNumber, requestedLoops, randomNumber, directivePolicy } = options;
+	const { workspace, loopNumber, requestedLoops, randomNumber, directivePolicy, language = DEFAULT_LANGUAGE } = options;
 	const rp = workspace.relativePaths;
 	return [
 		"Current stage: idea development for RESPONSE.md.",
 		`Current loop: ${loopNumber}/${requestedLoops}`,
 		`This loop's random number: ${randomNumber}`,
 		"The loop random number is only a contextual seed for prioritization/variety, not a policy selector.",
-		directivePolicy ? `Immutable directive policy from DIRECTIVE.md/run manifest: ${directivePolicy}` : undefined,
+		directivePolicy ? `Immutable directive policy from DIRECTIVE.md/run manifest: ${messages(language).artifacts.policies[directivePolicy]}` : undefined,
 		"If RESPONSE.md includes a Policy line, it must use the immutable directive policy above and must not derive policy from this loop's random number or from prior loop prose.",
 		"Read these files before responding:",
 		`- ${rp.idea}`,
@@ -309,8 +308,9 @@ export function buildEvaluateLearningUserPrompt(options: {
 	workspace: CallWorkspace;
 	loopNumber: number;
 	requestedLoops: number;
+	language?: Language;
 }): string {
-	const { workspace, loopNumber, requestedLoops } = options;
+	const { workspace, loopNumber, requestedLoops, language = DEFAULT_LANGUAGE } = options;
 	const rp = workspace.relativePaths;
 	return [
 		"Current stage: combined evaluation and learning update.",
@@ -325,7 +325,7 @@ export function buildEvaluateLearningUserPrompt(options: {
 		`- ${rp.learning}`,
 		"Phase 1: Generate FEEDBACK.md with critical evaluation.",
 		"Phase 2: Generate updated LEARNING.md and BACKLOG.md.",
-		"In FEEDBACK.md include a plaintext line exactly matching Overall score: NN/100 (NN integer 1-100); do not wrap the digits in markdown or HTML.",
+		`In FEEDBACK.md include a plaintext line exactly matching ${messages(language).artifacts.scores.overall}: NN/100 (NN integer 1-100); do not wrap the digits in markdown or HTML.`,
 		"Return FEEDBACK.md, LEARNING.md, and BACKLOG.md using the required markers.",
 	].join("\n");
 }

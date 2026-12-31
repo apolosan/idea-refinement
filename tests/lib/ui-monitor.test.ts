@@ -1,24 +1,13 @@
 import assert from "node:assert/strict";
 import {
 	applyIdeaRefinementProgressEvent,
-	buildIdeaRefinementStatusLine,
-	buildIdeaRefinementWidgetLines,
 	createIdeaRefinementMonitorState,
 	setIdeaRefinementMonitorDetail,
 	shouldUseUnicode,
-	stageDisplayName,
 	buildStageStatusMessage,
 } from "../../plugins/idea-refinement/lib/ui-monitor.ts";
 
 export async function run(): Promise<void> {
-	assert.equal(stageDisplayName("bootstrap"), "initial artifacts");
-	assert.equal(stageDisplayName("develop"), "development");
-	assert.equal(stageDisplayName("evaluate"), "evaluation");
-	assert.equal(stageDisplayName("learning"), "learning");
-	assert.equal(stageDisplayName("report"), "report");
-	assert.equal(stageDisplayName("checklist"), "action checklist");
-	console.log("✓ stageDisplayName maps names correctly");
-
 	assert.equal(buildStageStatusMessage("msg"), "msg");
 	assert.equal(buildStageStatusMessage("msg", "detail"), "msg • detail");
 	console.log("✓ buildStageStatusMessage concatenates correctly");
@@ -118,46 +107,6 @@ export async function run(): Promise<void> {
 	assert.equal(state.latestScore, 85);
 	console.log("✓ applyIdeaRefinementProgressEvent processes workflow_completed");
 
-	// Status line
-	state.elapsedMs = 12_345;
-	state.spinnerFrame = "⠋";
-	const statusLine = buildIdeaRefinementStatusLine(state);
-	assert.ok(statusLine);
-	assert.match(statusLine, /loop 1\/3/);
-	assert.match(statusLine, /score 85\/100/);
-	assert.match(statusLine, /elapsed 00:00:12/);
-	console.log("✓ buildIdeaRefinementStatusLine summarizes status correctly");
-
-	// Widget lines
-	state.isPaused = true;
-	const widgetLines = buildIdeaRefinementWidgetLines(state);
-	const widgetText = widgetLines.join("\n");
-	assert.match(widgetText, /\[ IDEA REFINE MONITOR \]/);
-	assert.match(widgetText, /status:/);
-	assert.match(widgetText, /paused/);
-	assert.match(widgetText, /elapsed:/);
-	assert.match(widgetText, /loops:/);
-	assert.match(widgetText, /stages:/);
-	assert.match(widgetText, /current:/);
-	assert.match(widgetText, /detail:/);
-	assert.match(widgetText, /bootstrap/);
-	assert.match(widgetText, /develop/);
-	assert.match(widgetText, /evaluate/);
-	assert.match(widgetText, /learning/);
-	assert.match(widgetText, /report/);
-	assert.match(widgetText, /checklist/);
-	assert.ok(widgetLines.length <= 10, `Widget has ${widgetLines.length} lines, expected ≤ 10`);
-	console.log("✓ buildIdeaRefinementWidgetLines generates complete widget");
-
-	// Score always visible
-	const noScoreState = createIdeaRefinementMonitorState();
-	noScoreState.workflowStatus = "running";
-	const noScoreWidget = buildIdeaRefinementWidgetLines(noScoreState);
-	assert.match(noScoreWidget.join("\n"), /score --\/100/);
-	const noScoreStatus = buildIdeaRefinementStatusLine(noScoreState);
-	assert.match(noScoreStatus ?? "", /score --\/100/);
-	console.log("✓ Score placeholder visible even without value");
-
 	// shouldUseUnicode
 	assert.equal(typeof shouldUseUnicode(), "boolean");
 	const origTerm = process.env.TERM;
@@ -167,18 +116,6 @@ export async function run(): Promise<void> {
 	assert.equal(shouldUseUnicode(), true);
 	process.env.TERM = origTerm ?? "";
 	console.log("✓ shouldUseUnicode detects terminal capability");
-
-	// ASCII fallback
-	process.env.TERM = "dumb";
-	const asciiState = createIdeaRefinementMonitorState();
-	asciiState.workflowStatus = "running";
-	const asciiLines = buildIdeaRefinementWidgetLines(asciiState);
-	const asciiText = asciiLines.join("\n");
-	assert.doesNotMatch(asciiText, /✓/);
-	assert.doesNotMatch(asciiText, /✗/);
-	assert.match(asciiText, /status:/i);
-	process.env.TERM = origTerm ?? "";
-	console.log("✓ Widget uses ASCII characters on limited terminal");
 
 	// Stage failed event
 	const failState = createIdeaRefinementMonitorState();

@@ -924,7 +924,7 @@ export async function run(): Promise<void> {
 					invocation,
 				});
 			},
-			/Failed to extract evaluate\/learning sections after 3 attempts/,
+			/Could not read the output of "evaluation" after 3 attempts/,
 		);
 
 		const callDir = path.join(dir, "docs", "idea_refinement", "artifacts_call_01");
@@ -1086,7 +1086,8 @@ export async function run(): Promise<void> {
 		});
 		assert.equal(result.manifest.status, "success");
 		const invocations = Number.parseInt(await fs.readFile(path.join(dir, "reasoning-stage-invocations.txt"), "utf-8"), 10);
-		assert.ok(invocations >= 2, `expected at least one reasoning retry (--thinking off), got ${invocations} subprocess invocations`);
+		assert.equal(invocations, 6, "one refused attempt, then the adjustment holds for all five stages");
+		assert.deepEqual(result.manifest.fallbacks, [{ from: "high", to: "off", reason: "reasoning_field" }]);
 		console.log("✓ workflow retries stages with --thinking off when provider rejects messages[].reasoning");
 	});
 }
