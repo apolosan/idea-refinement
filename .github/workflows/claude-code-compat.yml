@@ -1,0 +1,45 @@
+name: Claude Code compatibility
+
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The first one is the minimum in plugin.json.
+        version: ["2.1.323", "latest"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Not --strict: older versions warn about `.ts` imports that they load without problems.
+      - name: Validate and test
+        run: |
+          npx --yes @anthropic-ai/claude-code@${{ matrix.version }} plugin validate plugins/idea-refinement
+          npx --yes @anthropic-ai/claude-code@${{ matrix.version }} plugin test plugins/idea-refinement
+
+      - name: Open an issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Plugin checks fail on Claude Code ${{ matrix.version }}
+        run: |
+          if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[].number')" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi

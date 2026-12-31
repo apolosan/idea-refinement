@@ -5,7 +5,7 @@ import { classifyFailure, createModelPolicy, nextFallback, type ModelPolicy } fr
 import { validateChecklistArtifact, validateMediaArtifact, validateReportArtifact, type FinalArtifactValidationResult } from "./final-artifact-validator.ts";
 import { DEFAULT_LANGUAGE, isWrongLanguage, messages, type Language, type Messages } from "./i18n.ts";
 import { extractMarkedSections } from "./marker-parser.ts";
-import { assertMediaSupported, INLINE_MEDIA_ENV, prepareMedia, type Attachment, type MediaSupport } from "./media.ts";
+import { assertMediaSupported, INLINE_MEDIA_ENV, prepareMedia, type MediaSupport } from "./media.ts";
 import { generateRandomNumber } from "./number-generator.ts";
 import { atomicWriteTextFile, copyTextFileAtomic, writeMarkdownFile } from "./io.ts";
 import {
@@ -43,6 +43,7 @@ import {
 } from "./prompts.ts";
 import { runStage } from "./runner.ts";
 import type {
+	Attachment,
 	DirectivePolicy,
 	LoopManifestEntry,
 	ResumeSourceAnalysis,

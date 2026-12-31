@@ -1,4 +1,3 @@
-import type { MediaKind } from "./media.ts";
 import { promises as fs } from "node:fs";
 import { DEFAULT_LANGUAGE, parseLanguage, type Language } from "./i18n.ts";
 import type { CallWorkspace } from "./path-utils.ts";
@@ -8,6 +7,7 @@ import type {
 	LoopCarriedForwardMetadata,
 	LoopManifestEntry,
 	LoopRawAttemptPaths,
+	MediaKind,
 	ResumeFailureCategory,
 	StageExecutionResult,
 	StageName,

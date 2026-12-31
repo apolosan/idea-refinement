@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { Messages } from "./i18n.ts";
+import type { Attachment, MediaKind } from "./types.ts";
 
 /** Set only for the media stage: files the Pi guard adds to a Google request, which Pi itself cannot send. */
 export const INLINE_MEDIA_ENV = "PI_IDEA_REFINEMENT_INLINE_MEDIA";
@@ -12,15 +13,6 @@ export const MAX_FILE_MB = 20;
 export const MAX_FILES = 10;
 const MAX_FRAMES = 20;
 const CONVERSION_TIMEOUT_MS = 30 * 60_000;
-
-export type MediaKind = "image" | "pdf" | "text" | "audio" | "video";
-
-export interface Attachment {
-	path: string;
-	name: string;
-	kind: MediaKind;
-	mimeType: string;
-}
 
 /** What the agent CLI and the chosen model take without conversion. Text is always accepted. */
 export interface MediaSupport {

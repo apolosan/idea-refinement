@@ -32,7 +32,7 @@ function runner(state: Record<string, unknown> = {}, rest: Record<string, unknow
   })
 }
 
-type Test = Parameters<Parameters<typeof test>[1]>
+type Test = Parameters<Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>>
 
 /** Starts a session over a runner.json the test can change, and reads what the band shows. */
 async function start($: Test[0], on: Test[1], file: { text?: string; path?: string }) {

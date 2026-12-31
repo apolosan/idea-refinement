@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.13.0 - Unreleased
+
+### Added
+- **Claude Code plugin**, installable with `claude plugin install idea-refinement --marketplace apolosan/idea-refinement`: the same commands as in Pi, plus `/idea-refine-status`, and a live panel above the prompt.
+- **Brazilian Portuguese and English** for artifacts, messages and documentation. The language is asked at every run or set once, checked in every output, and inherited by a resumed run.
+- **Images, audio, video, PDF and text files** as part of the idea, named in the text or pasted.
+- **Fallbacks** for refused reasoning levels, missing models, overload and quota, with an optional list of replacement models. Every step is announced and recorded in `run.json`.
+- New progress panel, with the current stage, tool, score and percentage.
+- Options through `IDEA_REFINEMENT_LANGUAGE`, `IDEA_REFINEMENT_DEFAULT_LOOPS` and `IDEA_REFINEMENT_FALLBACK_MODELS` in Pi.
+- `run.json` records the language, the fallbacks, the attachments and the total cost.
+
+### Changed
+- In Pi, `/idea-refine` now asks for the language, unless `IDEA_REFINEMENT_LANGUAGE` is set.
+- Temporary provider errors are retried after 30 s and 120 s instead of failing at once.
+- The core moved to `plugins/idea-refinement/lib`.
+- Node.js 22.6 is the documented minimum, the first version with `--experimental-strip-types`.
+
+### Fixed
+- Providers registered by a Pi extension now work: the stage process loads your extensions when the provider needs them.
+- Current Pi versions satisfy the peer dependency, which is now optional.
+- A dialog error while collecting input no longer blocks new runs until Pi restarts.
+- A reasoning level that the model does not support, such as `minimal`, no longer fails the run.
+
 ## 1.12.6 - 2026-06-08
 
 ### Fixed

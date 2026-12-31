@@ -1,5 +1,50 @@
 # Troubleshooting
 
+**English** | [Português](TROUBLESHOOT.pt-BR.md)
+
+## The progress panel does not appear (Claude Code)
+
+The run does not depend on the panel. Use `/idea-refine-status` to see the progress as text.
+
+- Mods may be turned off by your organization, or hooks by `disableAllHooks` in your settings. The short names come from the same mod, so use the full ones, such as `/idea-refinement:idea-refine`.
+- The panel shows a finished run for one minute and an interrupted one for one hour.
+- Restart Claude Code after installing or updating the plugin.
+
+## `node: command not found` or `bad option: --experimental-strip-types`
+
+The plugin needs Node.js 22.6 or newer in the `PATH` that Claude Code sees. Install it from [nodejs.org](https://nodejs.org) and open a new terminal. Nothing was spent.
+
+## `Not logged in` or another access error
+
+Each stage starts its own `claude` or `pi` process with your login. Run `claude` (or `pi`) in the same terminal, log in, and then `/idea-refine-resume <NN>`.
+
+If your settings run commands in a sandbox without network access, the stages cannot reach the model. Allow network access for the runner.
+
+## Usage limit reached
+
+The run tries the next model in your fallback list, if you configured one. Otherwise it stops; resume it after the limit resets.
+
+## The run was interrupted
+
+Closing Claude Code or turning the computer off ends the run. `/idea-refine-resume <NN>` continues from the last consistent loop; the `NN` is the number in `artifacts_call_NN`.
+
+## A stage repeats several times
+
+The output was missing a section, a score or a heading, or was in the wrong language. Each stage is repeated a limited number of times. If it keeps failing, use a more capable model. Rejected outputs are kept as `*-raw-attempt-N.md` in the run folder.
+
+## A fallback I did not expect
+
+Every change of model or reasoning level is shown as a warning and recorded in `fallbacks`, in `run.json`. Only models in your own list are ever used as replacements.
+
+## A file was not accepted
+
+- `does not match its extension`: the content is of another type. Convert it instead of renaming it.
+- `pdftotext`, `ffmpeg` or `whisper` missing: install the tool, choose a model that takes the file, or describe the content in text. The plugin installs nothing by itself.
+
+---
+
+# Fixed in earlier versions
+
 ## FIXED: `reasoning` field rejected by provider (v1.10.0+)
 
 ### Symptom

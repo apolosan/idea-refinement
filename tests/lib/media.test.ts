@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { main } from "../../plugins/idea-refinement/cli.ts";
 import { messages } from "../../plugins/idea-refinement/lib/i18n.ts";
-import { assertMediaSupported, findAttachments, MAX_FILE_MB, prepareMedia, type Attachment, type MediaKind } from "../../plugins/idea-refinement/lib/media.ts";
+import { assertMediaSupported, findAttachments, MAX_FILE_MB, prepareMedia } from "../../plugins/idea-refinement/lib/media.ts";
+import type { Attachment, MediaKind } from "../../plugins/idea-refinement/lib/types.ts";
 import { runIdeaRefinementResumeWorkflow, runIdeaRefinementWorkflow } from "../../plugins/idea-refinement/lib/workflow.ts";
 import { withDir, writeAgent } from "./fake-agent.ts";
 

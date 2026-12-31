@@ -1,299 +1,165 @@
-# Idea Refinement Extension
+# Idea Refinement
 
-A [Pi Coding Agent](https://pi.dev) extension that enforces, by code and in strict sequence, an iterative idea-refinement workflow.
+**English** | [Português](README.pt-BR.md)
 
-## What It Is
+Refines an idea through forced loops of development, critical evaluation and learning, and delivers a report and a prioritized action checklist. Works as a **[Claude Code](https://code.claude.com) plugin** and as a **[Pi](https://pi.dev) extension**, with artifacts in **English** or **Brazilian Portuguese**.
 
-Think of it as **autoresearch** — inspired by the concept Andrej Karpathy popularized — but without the GPU cluster. Instead of training a model, the extension trains the *agent itself* while it analyzes an idea proposal or problem solution. Each loop forces the agent to develop, critique, and learn from its own output, progressively sharpening its understanding of the problem space.
+```text
+/idea-refine an app that helps roommates split house cleaning
+```
 
-While it is designed to refine raw ideas into actionable plans, it works just as powerfully for **intelligent and convincing problem solving**: feed it a bug, an architectural tension, a product decision, or a research question, and the workflow will dissect it, propose alternatives, evaluate them with epistemic rigor, and deliver a prioritized checklist of next steps.
+```text
+idea-refinement · 07 · running · 12m41s · score 74/100
+▃▆█▅▂▄▇▆▃▅█▆▂▄▇▅▃▆▇▄▁▁▁▁▁▁▁▁▁▁▁▁  61% · 8 of 13 stages
+✔ Initial artifacts                  1m52s
+✔ Loops 1 to 3 of 5                  8m20s
+⠹ Loop 4 · evaluation                0m38s   using Read lib/workflow.ts
+· Report   · Action checklist
+```
 
-A practical note for users: this procedure is intentionally methodical, so it can take a while depending on the number of loops and the complexity of the subject. It is worth approaching it with a bit of patience — the extension is not trying to answer quickly, but to answer better.
+It works for raw ideas and for problems: a bug, an architecture decision, a product question. The order of the stages is enforced by code, not by the agent. It is slow on purpose: a run with 1 loop takes around 3 to 10 minutes.
 
-## What's New in 1.12.6
+## Install
 
-Release **1.12.6** hardens evaluate+learning recovery when the subprocess produces a complete final `BACKLOG.md` body but omits its closing marker.
+You need **Node.js 22.6 or newer** on both hosts.
 
-Highlights:
+### Claude Code
 
-- **Unclosed final artifact recovery**: Evaluate+learning retries can recover `BACKLOG.md` when it is the final marked artifact and only the trailing `<<<END FILE: BACKLOG.md>>>` marker is missing.
-- **Strict first-pass validation**: Normal success validation still requires complete markers; the relaxed extraction path is only enabled during retry handling.
-- **Regression coverage**: Tests now reproduce the `3 begin marker(s), 2 end marker(s)` failure shape and verify explicit recovery.
+In a shell (Claude Code 2.1.323 or newer):
 
-See `CHANGELOG.md` for full history.
+```bash
+claude plugin install idea-refinement --marketplace apolosan/idea-refinement
+```
 
-## Installation
+Or inside a session:
 
-### Via Pi (recommended)
+```text
+/plugin install idea-refinement --marketplace apolosan/idea-refinement
+```
+
+In VS Code, type `/plugins`, add the marketplace `apolosan/idea-refinement` and install the plugin.
+
+Update with `claude plugin update idea-refinement@apolosan`. To update automatically, open `/plugin` → **Marketplaces** → `apolosan` → **Enable auto-update**. Remove with `claude plugin uninstall idea-refinement@apolosan`.
+
+### Pi
 
 ```bash
 pi install npm:@apolosan/idea-refinement
 ```
 
-Or for local project installation:
+Add `-l` to install only in the current project. Update with `pi update --extensions`, remove with `pi remove npm:@apolosan/idea-refinement`.
+
+## Use
+
+| Command | What it does |
+|---|---|
+| `/idea-refine <idea>` | Refines the idea. Asks for whatever is missing: language and number of loops |
+| `/idea-refine-resume <NN>` | Continues a run that failed or was stopped, from its last consistent loop |
+| `/idea-refine-pause` | Pauses, or continues if paused (Linux and macOS) |
+| `/idea-refine-stop` | Stops the run. It can be resumed |
+| `/idea-refine-status` | Claude Code only: shows the progress as text |
+
+In Pi, `Ctrl+Alt+P` pauses and `Ctrl+Alt+X` stops.
+
+In Claude Code the run goes on in the background and you can keep working. When you exit, Claude Code asks whether to stop it; a stopped run can be resumed. If another plugin takes a short name, use the full one, such as `/idea-refinement:idea-refine`.
+
+### Images, audio, video and documents
+
+Name the file anywhere in the idea, or paste an image with Ctrl+V:
+
+```text
+/idea-refine improve this flow: sketch.png
+/idea-refine "~/Videos/product demo.mp4" focus on onboarding
+/idea-refine meeting.mp3
+```
+
+| Type | Claude Code | Pi |
+|---|---|---|
+| PNG, JPEG, GIF, WebP | Yes | If the model accepts images |
+| PDF | Yes | Text only, needs `pdftotext` |
+| Text, Markdown | Yes | Yes |
+| Audio | Transcript, needs `whisper` | Direct with Gemini models through Google's API; otherwise needs `whisper` |
+| Video | Up to 20 frames, needs `ffmpeg`; speech needs `whisper` | Direct with Gemini models through Google's API; otherwise as in Claude Code |
+
+If there is no way to send a file, the run stops before spending anything and tells you why. Limits: 10 files, 20 MB each. In Claude Code, if a pasted image does not come with its path, you are asked for the path.
+
+## Configure
+
+Everything works without configuration. The three options mean the same on both hosts:
+
+| Option | Default | Claude Code | Pi (environment variable) |
+|---|---|---|---|
+| Language: `ask`, `en-US`, `pt-BR` | `ask` | `language` | `IDEA_REFINEMENT_LANGUAGE` |
+| Suggested loops, 1 to 1000 | `5` | `default_loops` | `IDEA_REFINEMENT_DEFAULT_LOOPS` |
+| Fallback models, separated by commas | none | `fallback_models` | `IDEA_REFINEMENT_FALLBACK_MODELS` |
+
+In Claude Code, change them in `/plugin` → **Installed** → `idea-refinement` → **Configure options**.
+
+### Models, providers and reasoning
+
+The run uses the model and the reasoning level of your session, passed on as they are, so new models work without an update.
+
+- **Claude Code**: whatever your Claude Code uses, including subscription, API, Amazon Bedrock, Google Cloud, Microsoft Foundry and gateways.
+- **Pi**: any provider, including the ones in `models.json` and the ones registered by extensions.
+
+When a provider refuses a request, the run adapts instead of failing, tells you, and records it in `run.json`:
+
+| Problem | What happens |
+|---|---|
+| Reasoning level refused | Goes down one level at a time, until off |
+| Model not found | Claude Code: your default model. Pi: one more try with your extensions loaded |
+| Overload, rate limit, network | Waits 30 s, then 120 s |
+| Still failing, or out of quota | The next model in **your** fallback list, if any |
+| Login or billing | Stops and tells you how to resume |
+
+It never switches to a model or provider that you did not choose.
+
+## Cost, privacy and safety
+
+- **Cost**: a run with N loops starts 3 + 2N agent processes, one more with attachments, plus retries. They count against your plan or API credit. Above 20 loops you are asked to confirm. The cost reported by the provider appears at the end. As a reference, 1 loop with an image on Claude Haiku 5.5 cost US$ 0.10.
+- **Privacy**: the idea and the attachments go to the provider of the model you use, and nowhere else. There is no telemetry. Copies of the attachments stay in `media/` inside the run folder: check it before committing `docs/idea_refinement/`.
+- **Read-only agents**: the agents cannot edit files or run commands that change anything, and cannot read outside the project, not even through symlinks. Denied attempts go to `logs/guard-denials.jsonl`. They can read any file inside the project, so keep secrets out of it.
+
+## Output
+
+Each run has its own folder, `docs/idea_refinement/artifacts_call_NN/`:
+
+```text
+REPORT.md, CHECKLIST.md       final result
+IDEA.md, MEDIA.md, media/     what you provided
+DIRECTIVE.md, CRITERIA.md, DIAGNOSIS.md, METRICS.md
+LEARNING.md, BACKLOG.md, RESPONSE.md, FEEDBACK.md     latest version
+loops/loop_NN/                version of each loop
+validator-check-output.md     quality check, informative only
+run.json, logs/               manifest and logs
+```
+
+## How it works
+
+1. **Initial artifacts**: a directive, criteria, a diagnosis, metrics and a backlog. A random draw sets the policy: 80% optimization, 20% creativity/exploration. The directive never changes again.
+2. **Each loop**: one agent develops the idea in `RESPONSE.md`; another evaluates it, scores it from 1 to 100 and updates the learning and the backlog.
+3. **At the end**: a report and a checklist.
+
+Each stage is a separate process with a clean context. The code validates every output, repeats the stage when something is missing or in the wrong language, and writes the files itself. Design decisions are in [`docs/adr`](docs/adr).
+
+## Help
+
+See [Troubleshooting](docs/TROUBLESHOOT.md) or [open an issue](https://github.com/apolosan/idea-refinement/issues).
+
+Windows works without pause. Claude Code's chat and Cowork modes are not supported.
+
+## Development
 
 ```bash
-pi install -l npm:@apolosan/idea-refinement
+npm ci
+npm run release:check                               # types, tests, audit and package
+claude plugin validate --strict plugins/idea-refinement
+claude plugin test plugins/idea-refinement
+claude --plugin-dir plugins/idea-refinement         # try it without installing
 ```
 
-### Via npm
-
-```bash
-npm install -g @apolosan/idea-refinement
-```
-
-Then add it to your Pi `settings.json`:
-
-```json
-{
-  "packages": ["npm:@apolosan/idea-refinement"]
-}
-```
-
-## Prerequisites
-
-- **Node.js ≥ 22** (uses `--experimental-strip-types`)
-
-## Supported platforms
-
-- **Linux and macOS:** Full support, including pause/resume of the Pi subprocess via `SIGSTOP`/`SIGCONT` when the runtime exposes POSIX job control to Node child processes.
-- **Windows:** POSIX `SIGSTOP`/`SIGCONT` are generally unavailable for Node child processes. Pause/resume shortcuts may not actually suspend the subprocess; prefer letting stages finish or using stop.
-
-## Peer compatibility
-
-This package declares a tested peer range for `@mariozechner/pi-coding-agent` (`>=0.72.0 <1.0.0`). Versions outside that range might work, but they are not part of the compatibility promise.
-
-## What It Does
-
-With the `/idea-refine` command, the extension:
-
-1. captures your idea;
-2. asks how many development loops to run, applying confirmation for runs above **20** loops and refusing values above the hard operational ceiling (**1000**);
-3. reuses the current Pi session model and forwards the current thinking level into every workflow subprocess;
-4. generates the initial artifacts:
-   - `DIRECTIVE.md`
-   - `LEARNING.md`
-   - `CRITERIA.md`
-   - `DIAGNOSIS.md`
-   - `METRICS.md`
-   - `BACKLOG.md`
-5. executes, for each loop:
-   - idea development → `RESPONSE.md`
-   - combined critical evaluation + learning update → `FEEDBACK.md`, `LEARNING.md`, `BACKLOG.md`
-6. after all loops, consolidates → `REPORT.md` and `CHECKLIST.md`
-7. stores everything in an isolated directory per invocation;
-8. displays real-time workflow progress through multiple persistent UI channels:
-   - console/chat notifications for start, stage transitions, loop completion, pause/resume, stop, and failures;
-   - current loop and total loops;
-   - textual loop progress bar;
-   - current workflow stage;
-   - active tool being executed;
-   - total elapsed time;
-   - animated status spinner maintained by the extension itself.
-
-## How to Use
-
-In Pi, run:
-
-```text
-/idea-refine
-```
-
-Or, for a short idea:
-
-```text
-/idea-refine I want to validate a platform for AI-assisted technical interviews.
-```
-
-After that, the extension will ask for the number of loops.
-
-> **Recommendation:** choose the loop count with realism in mind. More loops usually mean better refinement, but they also mean more processing time. The extension now asks for explicit confirmation on unusually large loop counts and refuses values above the hard safety limit.
-
-### Runtime shortcuts
-
-While a workflow is running:
-
-- `Ctrl+Alt+P` → pause / resume the workflow
-- `Ctrl+Alt+X` → stop the workflow
-
-Equivalent commands are also available:
-
-- `/idea-refine-pause`
-- `/idea-refine-stop`
-- `/idea-refine-resume`
-
-### Resuming a failed run
-
-Use:
-
-```text
-/idea-refine-resume
-```
-
-or pass the execution index/path directly:
-
-```text
-/idea-refine-resume 4
-```
-
-```text
-/idea-refine-resume docs/idea_refinement/artifacts_call_04
-```
-
-The resume flow will:
-
-1. inspect the failed run and identify the last consistent loop;
-2. detect the failure category and whether bootstrap artifacts can be reused;
-3. ask for the new final loop target;
-4. open an editor prefilled with contextual analysis so you can provide workaround instructions;
-5. start a new resumed run seeded from the last consistent state.
-
-The standard `/idea-refine` workflow is not modified by this resume flow.
-
-## Real-Time Monitor
-
-During execution, the extension:
-
-- publishes important events to the Pi console/chat (`workflow_started`, stage start/end, loop completion, pause/resume, stop, failures);
-- updates a summarized `status` in the footer/working message;
-- keeps a persistent widget with a checklist of bootstrap, development, evaluation, and learning stages;
-- displays the `current tool` in use by the invoked subprocess;
-- shows a textual progress bar of completed loops;
-- shows total elapsed runtime;
-- maintains an animated spinner in the extension status/widget even while subprocess agents are working.
-
-These messages are emitted through distinct Pi UI channels (`setStatus`, `setWidget`, `setWorkingMessage`, and `notify`) so that status information remains visible and is not pruned by the agent interface.
-
-## Directories and Artifacts
-
-Each run creates an exclusive directory:
-
-```text
-docs/idea_refinement/artifacts_call_01/
-docs/idea_refinement/artifacts_call_02/
-...
-```
-
-Generated structure:
-
-```text
-docs/idea_refinement/artifacts_call_NN/
-├── IDEA.md
-├── DIRECTIVE.md
-├── LEARNING.md
-├── CRITERIA.md
-├── DIAGNOSIS.md
-├── METRICS.md
-├── BACKLOG.md
-├── RESPONSE.md          # latest version
-├── FEEDBACK.md          # latest version
-├── REPORT.md            # final consolidated report
-├── CHECKLIST.md         # actionable checklist
-├── validator-check-output.md  # epistemic validation result
-├── run.json             # structured execution manifest
-├── RESUME_CONTEXT.md    # present on resumed runs
-├── logs/
-│   ├── bootstrap.jsonl
-│   ├── loop_01_develop.jsonl
-│   ├── loop_01_evaluate.jsonl
-│   ├── report.jsonl
-│   ├── checklist.jsonl
-│   └── guard-denials.jsonl
-└── loops/
-    ├── loop_01/
-    │   ├── RESPONSE.md
-    │   ├── FEEDBACK.md
-    │   ├── LEARNING.md
-    │   └── BACKLOG.md
-    └── loop_02/
-        └── ...
-```
-
-## How Order Is Enforced
-
-The extension does not rely on the current agent to orchestrate the process.
-
-It itself:
-
-- generates non-deterministic random numbers via Web Crypto API (CSPRNG with rejection sampling) to guide the workflow;
-- uses a **virtual/simplified Epsilon-greedy exploration/exploitation strategy** (roughly 80/20 optimization vs. exploration) inside a run, using score feedback as a reward signal without claiming persisted local reinforcement-learning state across runs;
-- reuses the active Pi model and forwards the current session thinking level into each subprocess invocation;
-- spawns its own `pi` subprocesses in sequence;
-- injects stage-specific system prompts;
-- captures the final text of each subprocess;
-- writes artifacts by code;
-- updates `run.json` throughout execution;
-- enforces inactivity timeouts instead of absolute stage deadlines;
-- allows pause/resume and stop control for the whole workflow.
-
-## Prompt Transport and Validation Behavior
-
-### Section-aware alternatives validation
-
-The C3 validator now treats `## Minimum alternatives matrix` as the only valid scope for alternatives counting. Pipe-formatted rows outside that section no longer satisfy the matrix requirement.
-
-### Full stdin prompt transport
-
-To reduce raw prompt exposure in subprocess argv, the extension sends workflow user prompts through `stdin` in all stages. This keeps the stage contracts unchanged while making prompt transport lighter and more uniform.
-
-## Environment Variable
-
-### `PI_IDEA_REFINEMENT_PROTECTED_ROOTS`
-
-This environment variable is used internally by the extension to protect artifact directories during workflow execution. The `artifact-guard.ts` constrains subprocess agents to `read`, `bash`, and `edit`, blocks out-of-project reads, blocks absolute-path or out-of-scope `ls`/`tree`, blocks historical edits outside the active call, and persists denial audit records in `logs/guard-denials.jsonl`.
-
-**No manual configuration is required** — the extension sets it automatically when starting each subprocess.
-
-## Implemented Safeguards
-
-- `DIRECTIVE.md` is created once and never overwritten.
-- `DIAGNOSIS.md`, `METRICS.md`, and `BACKLOG.md` make refinement more observable, comparable, and auditable.
-- Each stage subprocess receives an auxiliary extension (`artifact-guard.ts`) that blocks direct `write`, restricts directory inspection to `ls`/`tree` inside the active call workspace, blocks historical artifact edits, and records blocked attempts in `logs/guard-denials.jsonl`.
-- Final artifact content is persisted only by the main extension.
-- Each loop keeps its own snapshots in `loops/loop_NN/`.
-
-## Implementation Decisions
-
-- The active session model is reused across all stages.
-- The real-time monitor is fed by structured events (`message_update`, `tool_execution_start`, `tool_execution_end`) emitted by each `pi --mode json` subprocess.
-- Status animation is driven by the parent extension with its own heartbeat instead of depending only on Pi's default working indicator.
-- Stage execution uses inactivity timeouts (default 5 minutes) rather than absolute wall-clock deadlines.
-- Subprocess agents operate in read-only mode for the project source and can only inspect directories via `bash ls` / `bash tree`.
-- The initial random number only defines the primary active policy in `DIRECTIVE.md`:
-  - `1-80` → `OPTIMIZATION`
-  - `81-100` → `CREATIVITY/EXPLORATION`
-- The bootstrap prompt repeats the same boundary rule together with the computed policy so generated directives cannot invert the 80/20 split.
-- `DIRECTIVE.md` always includes both policies (`OPTIMIZATION` and `CREATIVITY/EXPLORATION`); the draw only sets which one is marked in `Selected Policy`.
-- Each loop's random number is forwarded to the development agent as a contextual seed, without the ability to overwrite the directive.
-- Loop artifacts must not derive or carry forward a new policy from per-loop random numbers; if `RESPONSE.md` mentions policy, it must use the immutable policy selected in `DIRECTIVE.md`.
-- The extension is kept modular to facilitate maintenance and testing.
-
-## Tests
-
-Run local checks with Node 22+:
-
-```bash
-npm run typecheck
-npm test
-npm run test:ci
-npm run release:check
-```
-
-Tests cover:
-
-- loop count parsing;
-- next `artifacts_call_NN` detection;
-- initial artifact marker parsing and `LEARNING.md` + `BACKLOG.md` update parsing;
-- `Overall score` extraction;
-- artifact path protection and subprocess tool restrictions;
-- section-aware C3 validation, including stray-pipe rejection outside the matrix section;
-- spawned-subprocess argv baseline capture and full `stdin` prompt transport;
-- inactivity timeout handling;
-- pause/resume/stop runtime control;
-- elapsed time and animated monitor rendering;
-- execution and thinking monitor in real time;
-- smoke import of the main extension.
+`plugins/idea-refinement/lib` is the core shared by both hosts; `index.ts` adapts it to Pi and `plugins/idea-refinement/cli.ts` to Claude Code.
 
 ## License
 
-MIT
+MIT. The progress bar is adapted from [cli-kit](https://github.com/benjilx/cli-kit) (MIT).

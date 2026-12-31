@@ -25,6 +25,7 @@ import { run as runRunSessionTests } from "./lib/run-session.test.ts";
 import { run as runRunLockTests } from "./lib/run-lock.test.ts";
 import { run as runClaudeBackendTests } from "./lib/claude-backend.test.ts";
 import { run as runCliTests } from "./lib/cli.test.ts";
+import { run as runConfigTests } from "./lib/config.test.ts";
 import { run as runFallbackTests } from "./lib/fallback.test.ts";
 import { run as runI18nTests } from "./lib/i18n.test.ts";
 import { run as runMediaTests } from "./lib/media.test.ts";
@@ -62,6 +63,7 @@ async function run(): Promise<void> {
 		{ name: "run-lock", run: runRunLockTests },
 		{ name: "claude-backend", run: runClaudeBackendTests },
 		{ name: "cli", run: runCliTests },
+		{ name: "config", run: runConfigTests },
 		{ name: "fallback", run: runFallbackTests },
 		{ name: "i18n", run: runI18nTests },
 		{ name: "media", run: runMediaTests },

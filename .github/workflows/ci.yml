@@ -35,3 +35,28 @@ jobs:
 
       - name: Package sanity check
         run: npm pack --dry-run --json
+
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Newest version these checks were run with; the weekly job covers the minimum and the latest.
+      CLAUDE: npx --yes @anthropic-ai/claude-code@2.1.358
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate plugin
+        run: $CLAUDE plugin validate --strict plugins/idea-refinement
+
+      - name: Validate marketplace
+        run: $CLAUDE plugin validate --strict .
+
+      - name: Test panel
+        run: $CLAUDE plugin test plugins/idea-refinement

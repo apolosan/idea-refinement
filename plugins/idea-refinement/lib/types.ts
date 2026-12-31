@@ -1,5 +1,13 @@
-import type { Attachment } from "./media.ts";
 import type { Language } from "./i18n.ts";
+
+export type MediaKind = "image" | "pdf" | "text" | "audio" | "video";
+
+export interface Attachment {
+	path: string;
+	name: string;
+	kind: MediaKind;
+	mimeType: string;
+}
 
 export const IDEA_REFINEMENT_DIR_NAME = "idea_refinement";
 export const CALL_DIR_PREFIX = "artifacts_call_";

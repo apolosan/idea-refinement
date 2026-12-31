@@ -1,14 +1,16 @@
 {
   "name": "@apolosan/idea-refinement",
-  "version": "1.12.6",
-  "description": "Pi Coding Agent extension that runs a forced iterative idea-refinement workflow via the /idea-refine command.",
+  "version": "1.13.0",
+  "description": "Refines an idea through forced develop/evaluate/learn loops and delivers a report and an action checklist. Pi extension and Claude Code plugin, in English and Brazilian Portuguese.",
   "keywords": [
     "pi-package",
     "pi-extension",
     "idea-refinement",
     "pi-coding-agent",
     "workflow",
-    "refinement"
+    "refinement",
+    "claude-code",
+    "claude-code-plugin"
   ],
   "homepage": "https://github.com/apolosan/idea-refinement#readme",
   "bugs": {
@@ -22,7 +24,7 @@
   "author": "apolosan",
   "type": "module",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.6.0"
   },
   "pi": {
     "extensions": [

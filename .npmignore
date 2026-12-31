@@ -7,3 +7,6 @@ docs/idea_refinement/
 !docs/adr/
 !docs/adr/*.md
 *.tgz
+plugins/idea-refinement/tsconfig.json
+plugins/idea-refinement/.claude-plugin/types/
+plugins/idea-refinement/hooks/*.test.tsx
