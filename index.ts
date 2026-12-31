@@ -6,13 +6,13 @@ import {
 	buildIdeaRefinementWidgetLines,
 	createIdeaRefinementMonitorState,
 	setIdeaRefinementMonitorDetail,
-} from "./lib/ui-monitor.ts";
-import { posixJobControlSupported } from "./lib/platform-support.ts";
-import { WorkflowRuntimeControl } from "./lib/workflow-runtime-control.ts";
-import { analyzeFailedRunForResume, runIdeaRefinementResumeWorkflow, runIdeaRefinementWorkflow } from "./lib/workflow.ts";
-import { parsePositiveInteger } from "./lib/validation.ts";
-import { runResponseValidatorCheck } from "./lib/validator-check.ts";
-import { LOOP_COUNT_HARD_LIMIT, LOOP_COUNT_SOFT_CONFIRM_THRESHOLD } from "./lib/workflow-limits.ts";
+} from "./plugins/idea-refinement/lib/ui-monitor.ts";
+import { posixJobControlSupported } from "./plugins/idea-refinement/lib/platform-support.ts";
+import { WorkflowRuntimeControl } from "./plugins/idea-refinement/lib/workflow-runtime-control.ts";
+import { analyzeFailedRunForResume, runIdeaRefinementResumeWorkflow, runIdeaRefinementWorkflow } from "./plugins/idea-refinement/lib/workflow.ts";
+import { parsePositiveInteger } from "./plugins/idea-refinement/lib/validation.ts";
+import { runResponseValidatorCheck } from "./plugins/idea-refinement/lib/validator-check.ts";
+import { LOOP_COUNT_HARD_LIMIT, LOOP_COUNT_SOFT_CONFIRM_THRESHOLD } from "./plugins/idea-refinement/lib/workflow-limits.ts";
 
 const STATUS_KEY = "idea-refinement";
 const WIDGET_KEY = "idea-refinement-monitor";

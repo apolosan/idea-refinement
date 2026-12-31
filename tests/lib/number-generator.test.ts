@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateRandomNumber } from "../../lib/number-generator.ts";
+import { generateRandomNumber } from "../../plugins/idea-refinement/lib/number-generator.ts";
 
 export async function run(): Promise<void> {
 	// B25: Expanded number-generator test coverage

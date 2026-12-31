@@ -7,7 +7,7 @@ import {
 	isPathInsideDirectoryByRealPath,
 	isPathInsideRoots,
 	parseProtectedRoots,
-} from "../../lib/path-guards.ts";
+} from "../../plugins/idea-refinement/lib/path-guards.ts";
 
 export async function run(): Promise<void> {
 	assert.deepEqual(parseProtectedRoots(JSON.stringify(["/tmp/a", "/tmp/b"])), ["/tmp/a", "/tmp/b"]);

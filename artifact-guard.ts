@@ -9,8 +9,8 @@ import {
 	parseProtectedRoots,
 	PROTECTED_ROOTS_ENV,
 	resolveTargetPath,
-} from "./lib/path-guards.ts";
-import { terminalStateCache } from "./lib/terminal-state-cache.ts";
+} from "./plugins/idea-refinement/lib/path-guards.ts";
+import { terminalStateCache } from "./plugins/idea-refinement/lib/terminal-state-cache.ts";
 
 const SUBPROCESS_ALLOWED_TOOLS = ["read", "bash", "edit"];
 const ALLOWED_BASH_COMMANDS = new Set(["ls", "tree"]);

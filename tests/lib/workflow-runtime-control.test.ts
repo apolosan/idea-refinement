@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { WorkflowRuntimeControl } from "../../lib/workflow-runtime-control.ts";
+import { WorkflowRuntimeControl } from "../../plugins/idea-refinement/lib/workflow-runtime-control.ts";
 
 export async function run(): Promise<void> {
 	const control = new WorkflowRuntimeControl();

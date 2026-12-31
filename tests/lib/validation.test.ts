@@ -5,7 +5,7 @@ import {
 	extractOverallScore,
 	extractComponentScores,
 	isScoreFormulaConsistent,
-} from "../../lib/validation.ts";
+} from "../../plugins/idea-refinement/lib/validation.ts";
 
 export async function run(): Promise<void> {
 	assert.equal(parsePositiveInteger("1"), 1);

@@ -13,8 +13,8 @@ import {
 	manifestWriteCount,
 	readManifest,
 	resetManifestWriteCount,
-} from "../../lib/manifest.ts";
-import type { StageExecutionResult } from "../../lib/types.ts";
+} from "../../plugins/idea-refinement/lib/manifest.ts";
+import type { StageExecutionResult } from "../../plugins/idea-refinement/lib/types.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "idea-refinement-tests-"));

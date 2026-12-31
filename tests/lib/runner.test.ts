@@ -5,7 +5,7 @@ import { promises as fs } from "node:fs";
 import {
 	buildPiArgs,
 	runPiStage,
-} from "../../lib/runner.ts";
+} from "../../plugins/idea-refinement/lib/runner.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "idea-refinement-tests-"));
@@ -101,7 +101,6 @@ export async function run(): Promise<void> {
 				"  setTimeout(() => process.stdout.write(JSON.stringify(event) + '\\n'), delay);",
 				"}",
 				"setTimeout(() => process.stderr.write('partial stderr\\n'), 15);",
-				"setTimeout(() => process.exit(0), 90);",
 			].join("\n"),
 			"utf8",
 		);

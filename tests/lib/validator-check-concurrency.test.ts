@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { promises as fs } from "node:fs";
-import { runResponseValidatorCheck } from "../../lib/validator-check.ts";
+import { runResponseValidatorCheck } from "../../plugins/idea-refinement/lib/validator-check.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "idea-refinement-tests-"));

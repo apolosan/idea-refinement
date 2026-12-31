@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { promises as fs } from "node:fs";
-import { clearTerminalStateCache } from "../../lib/terminal-state-cache.ts";
+import { clearTerminalStateCache } from "../../plugins/idea-refinement/lib/terminal-state-cache.ts";
 import artifactGuardExtension from "../../artifact-guard.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {

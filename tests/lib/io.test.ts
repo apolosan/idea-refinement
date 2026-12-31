@@ -11,7 +11,7 @@ import {
 	normalizeMarkdown,
 	writeMarkdownFile,
 	writeJsonFile,
-} from "../../lib/io.ts";
+} from "../../plugins/idea-refinement/lib/io.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "idea-refinement-tests-"));
@@ -142,10 +142,10 @@ export async function run(): Promise<void> {
 	});
 	console.log("✓ copyTextFileAtomic seeds resume artifacts via the atomic helper");
 
-	const workflowSource = await fs.readFile(path.resolve("lib/workflow.ts"), "utf8");
-	const manifestSource = await fs.readFile(path.resolve("lib/manifest.ts"), "utf8");
-	assert.ok(!/\.writeFile\(/.test(workflowSource), "lib/workflow.ts must not bypass the atomic helper with raw writeFile");
-	assert.ok(!/\.writeFile\(/.test(manifestSource), "lib/manifest.ts must not bypass the atomic helper with raw writeFile");
+	const workflowSource = await fs.readFile(path.resolve("plugins/idea-refinement/lib/workflow.ts"), "utf8");
+	const manifestSource = await fs.readFile(path.resolve("plugins/idea-refinement/lib/manifest.ts"), "utf8");
+	assert.ok(!/\.writeFile\(/.test(workflowSource), "workflow.ts must not bypass the atomic helper with raw writeFile");
+	assert.ok(!/\.writeFile\(/.test(manifestSource), "manifest.ts must not bypass the atomic helper with raw writeFile");
 	console.log("✓ critical workflow paths do not bypass the hardened persistence helper");
 
 	// S-01 fix: atomicWriteTextFile must accept a `mode` option so the guard audit log

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { validateChecklistArtifact, validateReportArtifact } from "../../lib/final-artifact-validator.ts";
+import { validateChecklistArtifact, validateReportArtifact } from "../../plugins/idea-refinement/lib/final-artifact-validator.ts";
 
 export async function run(): Promise<void> {
 	const validReport = [

@@ -5,7 +5,7 @@ import {
 	isReasoningFieldError,
 	markProviderRejectsReasoning,
 	THINKING_OFF,
-} from "../../lib/thinking-level.ts";
+} from "../../plugins/idea-refinement/lib/thinking-level.ts";
 
 export async function run(): Promise<void> {
 	const sampleError =

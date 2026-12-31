@@ -18,7 +18,7 @@ const STDERR_TAIL_LIMIT = 32_768;
 function resolveGuardExtensionPath(): string {
 	// Resolve from the package directory (works when installed as npm package)
 	const __dirname = path.dirname(fileURLToPath(import.meta.url));
-	const packageGuardPath = path.resolve(__dirname, "..", "artifact-guard.ts");
+	const packageGuardPath = path.resolve(__dirname, "..", "..", "..", "artifact-guard.ts");
 	if (fs.existsSync(packageGuardPath)) {
 		return packageGuardPath;
 	}

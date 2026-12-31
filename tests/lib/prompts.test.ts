@@ -11,7 +11,7 @@ import {
 	buildEvaluateLearningUserPrompt,
 	buildReportUserPrompt,
 	buildChecklistUserPrompt,
-} from "../../lib/prompts.ts";
+} from "../../plugins/idea-refinement/lib/prompts.ts";
 
 const mockWorkspace = {
 	baseDir: "/test/docs/idea_refinement",

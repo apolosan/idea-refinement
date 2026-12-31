@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { terminalStateCache, clearTerminalStateCache } from "../../lib/terminal-state-cache.ts";
+import { terminalStateCache, clearTerminalStateCache } from "../../plugins/idea-refinement/lib/terminal-state-cache.ts";
 
 export async function run(): Promise<void> {
 	// Ensure clean state before tests

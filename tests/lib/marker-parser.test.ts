@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { extractMarkedSections } from "../../lib/marker-parser.ts";
+import { extractMarkedSections } from "../../plugins/idea-refinement/lib/marker-parser.ts";
 
 export async function run(): Promise<void> {
 	// Basic extraction

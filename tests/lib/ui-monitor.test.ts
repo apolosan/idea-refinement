@@ -8,7 +8,7 @@ import {
 	shouldUseUnicode,
 	stageDisplayName,
 	buildStageStatusMessage,
-} from "../../lib/ui-monitor.ts";
+} from "../../plugins/idea-refinement/lib/ui-monitor.ts";
 
 export async function run(): Promise<void> {
 	assert.equal(stageDisplayName("bootstrap"), "initial artifacts");

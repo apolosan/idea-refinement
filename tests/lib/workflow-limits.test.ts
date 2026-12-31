@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { assertValidLoopCount, LOOP_COUNT_HARD_LIMIT } from "../../lib/workflow-limits.ts";
+import { assertValidLoopCount, LOOP_COUNT_HARD_LIMIT } from "../../plugins/idea-refinement/lib/workflow-limits.ts";
 
 export async function run(): Promise<void> {
 	assert.doesNotThrow(() => assertValidLoopCount(1));

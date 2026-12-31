@@ -12,7 +12,7 @@ import {
 	getLoopDirectoryName,
 	prepareCallWorkspace,
 	toProjectRelativePath,
-} from "../../lib/path-utils.ts";
+} from "../../plugins/idea-refinement/lib/path-utils.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "idea-refinement-tests-"));

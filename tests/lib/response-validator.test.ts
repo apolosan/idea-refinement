@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { validateResponse } from "../../lib/response-validator.ts";
+import { validateResponse } from "../../plugins/idea-refinement/lib/response-validator.ts";
 
 function buildValidResponse(): string {
 	return [

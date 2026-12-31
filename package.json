@@ -31,7 +31,12 @@
     ]
   },
   "peerDependencies": {
-    "@mariozechner/pi-coding-agent": ">=0.72.0 <1.0.0"
+    "@mariozechner/pi-coding-agent": ">=0.72.0"
+  },
+  "peerDependenciesMeta": {
+    "@mariozechner/pi-coding-agent": {
+      "optional": true
+    }
   },
   "overrides": {
     "fast-xml-builder": "^1.2.0"
