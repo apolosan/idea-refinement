@@ -24,6 +24,7 @@ import { run as runWorkflowRuntimeControlTests } from "./lib/workflow-runtime-co
 import { run as runRunSessionTests } from "./lib/run-session.test.ts";
 import { run as runRunLockTests } from "./lib/run-lock.test.ts";
 import { run as runClaudeBackendTests } from "./lib/claude-backend.test.ts";
+import { run as runCliTests } from "./lib/cli.test.ts";
 import { run as runFallbackTests } from "./lib/fallback.test.ts";
 import { run as runI18nTests } from "./lib/i18n.test.ts";
 import { run as runProgressViewTests } from "./lib/progress-view.test.ts";
@@ -59,6 +60,7 @@ async function run(): Promise<void> {
 		{ name: "run-session", run: runRunSessionTests },
 		{ name: "run-lock", run: runRunLockTests },
 		{ name: "claude-backend", run: runClaudeBackendTests },
+		{ name: "cli", run: runCliTests },
 		{ name: "fallback", run: runFallbackTests },
 		{ name: "i18n", run: runI18nTests },
 		{ name: "progress-view", run: runProgressViewTests },

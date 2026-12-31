@@ -284,6 +284,7 @@ const en = {
 		interrupted: "The process ended before the run finished.",
 		started: (pid: number) => `Running (PID ${pid}). Check it at any time with /idea-refine-status.`,
 		read: "Read these files:",
+		resumeHint: (call: string) => `Resume with /idea-refine-resume ${call}`,
 	},
 };
 
@@ -560,6 +561,7 @@ const ptBR: typeof en = {
 		interrupted: "O processo terminou antes do fim da execução.",
 		started: (pid) => `Em execução (PID ${pid}). Acompanhe a qualquer momento com /idea-refine-status.`,
 		read: "Leia estes arquivos:",
+		resumeHint: (call) => `Retome com /idea-refine-resume ${call}`,
 	},
 };
 

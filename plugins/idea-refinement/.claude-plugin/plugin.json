@@ -1,0 +1,40 @@
+{
+  "name": "idea-refinement",
+  "displayName": "Idea Refinement",
+  "version": "1.12.6",
+  "description": "Refines an idea through forced develop/evaluate/learn loops and delivers a report and an action checklist, in English or Brazilian Portuguese.",
+  "author": {
+    "name": "apolosan",
+    "url": "https://github.com/apolosan"
+  },
+  "homepage": "https://github.com/apolosan/idea-refinement#readme",
+  "repository": "https://github.com/apolosan/idea-refinement",
+  "license": "MIT",
+  "keywords": ["idea", "refinement", "planning", "brainstorming", "workflow", "pt-BR"],
+  "engines": {
+    "claude-code": ">=2.1.323"
+  },
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Artifact language / Idioma dos artefatos",
+      "description": "Language of the generated files. \"ask\" asks at every run. / Idioma dos arquivos gerados. \"ask\" pergunta a cada execução.",
+      "options": ["ask", "en-US", "pt-BR"],
+      "default": "ask"
+    },
+    "default_loops": {
+      "type": "number",
+      "title": "Suggested loops / Ciclos sugeridos",
+      "description": "Number of loops suggested at the start (1 to 1000). / Número de ciclos sugerido no início (1 a 1000).",
+      "min": 1,
+      "max": 1000,
+      "default": 5
+    },
+    "fallback_models": {
+      "type": "string",
+      "title": "Fallback models / Modelos de reserva",
+      "description": "Comma-separated models to try, in order, when the session model is unavailable or out of quota. \"none\" disables it. / Modelos separados por vírgula, tentados em ordem quando o da sessão está indisponível ou sem cota. \"none\" desativa.",
+      "default": "none"
+    }
+  }
+}

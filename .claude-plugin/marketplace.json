@@ -1,0 +1,16 @@
+{
+  "name": "apolosan",
+  "description": "Plugins by apolosan",
+  "owner": {
+    "name": "apolosan",
+    "url": "https://github.com/apolosan"
+  },
+  "plugins": [
+    {
+      "name": "idea-refinement",
+      "source": "./plugins/idea-refinement",
+      "description": "Refines an idea through forced develop/evaluate/learn loops and delivers a report and an action checklist, in English or Brazilian Portuguese.",
+      "category": "productivity"
+    }
+  ]
+}

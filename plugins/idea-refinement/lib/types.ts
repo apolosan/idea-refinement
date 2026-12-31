@@ -293,6 +293,8 @@ export interface WorkflowManifest {
 	};
 	auxiliaryFiles: WorkflowAuxiliaryFiles;
 	rawAttemptPaths: WorkflowRawAttemptPaths;
+	/** Present only when the idea has attachments. */
+	media?: StageRecord;
 	bootstrap: StageRecord;
 	report: StageRecord;
 	checklist: StageRecord;
