@@ -2,11 +2,10 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@m
 import type { Tone } from "./plugins/idea-refinement/lib/bars.ts";
 import { configFromEnv } from "./plugins/idea-refinement/lib/config.ts";
 import { LANGUAGES, messages, suggestLanguage, type Language, type Messages } from "./plugins/idea-refinement/lib/i18n.ts";
-import { posixJobControlSupported } from "./plugins/idea-refinement/lib/platform-support.ts";
+import { posixJobControlSupported, shouldUseUnicode } from "./plugins/idea-refinement/lib/platform-support.ts";
 import { progressSummary, renderProgress } from "./plugins/idea-refinement/lib/progress-view.ts";
 import { runSession, type RunPresenter } from "./plugins/idea-refinement/lib/run-session.ts";
 import type { ResumeSourceAnalysis } from "./plugins/idea-refinement/lib/types.ts";
-import { shouldUseUnicode } from "./plugins/idea-refinement/lib/ui-monitor.ts";
 import { parsePositiveInteger } from "./plugins/idea-refinement/lib/validation.ts";
 import { runResponseValidatorCheck } from "./plugins/idea-refinement/lib/validator-check.ts";
 import { LOOP_COUNT_HARD_LIMIT, LOOP_COUNT_SOFT_CONFIRM_THRESHOLD, stageCount } from "./plugins/idea-refinement/lib/workflow-limits.ts";

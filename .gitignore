@@ -14,3 +14,7 @@ docs/idea_refinement/
 !docs/adr/
 !docs/adr/*.md
 IMPROVEMENTS.md
+
+# Written by Claude Code when it loads the plugin from this folder
+plugins/idea-refinement/tsconfig.json
+plugins/idea-refinement/.claude-plugin/types/

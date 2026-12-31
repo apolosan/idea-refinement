@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { shouldUseUnicode } from "../../plugins/idea-refinement/lib/platform-support.ts";
 import {
 	applyIdeaRefinementProgressEvent,
 	createIdeaRefinementMonitorState,
 	setIdeaRefinementMonitorDetail,
-	shouldUseUnicode,
 	buildStageStatusMessage,
 } from "../../plugins/idea-refinement/lib/ui-monitor.ts";
 

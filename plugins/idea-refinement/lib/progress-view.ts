@@ -116,7 +116,7 @@ export function renderProgress(state: IdeaRefinementMonitorState, options: Progr
 		} else if (state.workflowStatus === "failed") {
 			lines.push([[`${icons.fail} `, "error"], [currentStageLabel(state, language), "normal"], [`  ${state.lastError ?? ""}`, "dim"]]);
 		} else if (state.workflowStatus !== "success") {
-			const icon = state.isPaused ? icons.pause : unicode ? SPINNER_FRAMES[Math.floor(tick / 3) % SPINNER_FRAMES.length] : "|/-\\"[Math.floor(tick / 8) % 4];
+			const icon = state.isPaused ? icons.pause : unicode ? SPINNER_FRAMES[Math.floor(tick / 3) % SPINNER_FRAMES.length]! : "|/-\\"[Math.floor(tick / 8) % 4]!;
 			const tool = state.activeTool ? `${t.view.tool(state.activeTool)}${state.activeToolTarget ? ` ${state.activeToolTarget}` : ""}` : "";
 			lines.push([
 				...item(icon, "accent", currentStageLabel(state, language), elapsed - (state.stageStartMs ?? elapsed)),
