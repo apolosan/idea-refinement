@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.13.0 - Unreleased
+## 1.13.0 - 2026-12-30
 
 ### Added
 - **Claude Code plugin**, installable with `claude plugin install idea-refinement --marketplace apolosan/idea-refinement`: the same commands as in Pi, plus `/idea-refine-status`, and a live panel above the prompt.
