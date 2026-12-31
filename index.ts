@@ -1,12 +1,6 @@
-import path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import {
-	applyIdeaRefinementProgressEvent,
-	buildIdeaRefinementStatusLine,
-	buildIdeaRefinementWidgetLines,
-	createIdeaRefinementMonitorState,
-	setIdeaRefinementMonitorDetail,
-} from "./plugins/idea-refinement/lib/ui-monitor.ts";
+import { runSession, type RunPresenter } from "./plugins/idea-refinement/lib/run-session.ts";
+import { buildIdeaRefinementStatusLine, buildIdeaRefinementWidgetLines } from "./plugins/idea-refinement/lib/ui-monitor.ts";
 import { posixJobControlSupported } from "./plugins/idea-refinement/lib/platform-support.ts";
 import { WorkflowRuntimeControl } from "./plugins/idea-refinement/lib/workflow-runtime-control.ts";
 import { analyzeFailedRunForResume, runIdeaRefinementResumeWorkflow, runIdeaRefinementWorkflow } from "./plugins/idea-refinement/lib/workflow.ts";
@@ -16,7 +10,6 @@ import { LOOP_COUNT_HARD_LIMIT, LOOP_COUNT_SOFT_CONFIRM_THRESHOLD } from "./plug
 
 const STATUS_KEY = "idea-refinement";
 const WIDGET_KEY = "idea-refinement-monitor";
-const HEARTBEAT_MS = 300;
 const STATUS_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const PAUSE_SHORTCUT = "ctrl+alt+p";
 const STOP_SHORTCUT = "ctrl+alt+x";
@@ -38,26 +31,6 @@ const defaultIdeaRefinementExtensionDeps: IdeaRefinementExtensionDeps = {
 	runIdeaRefinementWorkflow,
 	runResponseValidatorCheck,
 };
-
-function shouldNotifyProgressEvent(event: Parameters<typeof applyIdeaRefinementProgressEvent>[1]): boolean {
-	switch (event.type) {
-		case "workflow_started":
-		case "stage_started":
-		case "stage_completed":
-		case "stage_failed":
-		case "loop_completed":
-		case "workflow_completed":
-		case "workflow_failed":
-			return true;
-		default:
-			return false;
-	}
-}
-
-function progressEventLevel(event: Parameters<typeof applyIdeaRefinementProgressEvent>[1]): "info" | "warning" | "error" {
-	if (event.type === "stage_failed" || event.type === "workflow_failed" || event.isError) return "error";
-	return "info";
-}
 
 async function collectIdea(args: string, ctx: ExtensionCommandContext): Promise<string | undefined> {
 	const inlineIdea = args.trim();
@@ -201,6 +174,35 @@ function buildPauseResumeHelp(isPaused: boolean): string {
 		: `${PAUSE_SHORTCUT} pause • ${STOP_SHORTCUT} stop`;
 }
 
+function scoreSuffix(score: number | undefined): string {
+	return typeof score === "number" ? ` • final score ${score}/100` : "";
+}
+
+function createPiPresenter(ctx: ExtensionCommandContext): RunPresenter {
+	let lastWorking: string | undefined;
+	ctx.ui.setWorkingVisible?.(true);
+	return {
+		render(state, frame) {
+			state.spinnerFrame = state.isPaused ? "⏸" : STATUS_SPINNER_FRAMES[frame % STATUS_SPINNER_FRAMES.length];
+			ctx.ui.setStatus(STATUS_KEY, buildIdeaRefinementStatusLine(state));
+			ctx.ui.setWidget(WIDGET_KEY, buildIdeaRefinementWidgetLines(state));
+			const help = buildPauseResumeHelp(state.isPaused === true);
+			const working = state.currentDetail && !state.isPaused ? `${state.currentDetail} • ${help}` : help;
+			const limited = working.length > 120 ? `${working.slice(0, 117)}...` : working;
+			if (limited === lastWorking) return;
+			lastWorking = limited;
+			ctx.ui.setWorkingMessage?.(limited);
+		},
+		notify: (message, level) => ctx.ui.notify(message, level),
+		close() {
+			ctx.ui.setStatus(STATUS_KEY, undefined);
+			ctx.ui.setWidget(WIDGET_KEY, undefined);
+			ctx.ui.setWorkingMessage?.(undefined);
+			ctx.ui.setWorkingVisible?.(false);
+		},
+	};
+}
+
 function handlePauseShortcut(runtimeControl: WorkflowRuntimeControl, runInProgress: boolean, ctx: ExtensionContext): void {
 	if (!runInProgress) {
 		ctx.ui.notify("No idea-refinement workflow is currently running.", "warning");
@@ -258,203 +260,86 @@ return function ideaRefinementExtension(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("idea-refine", {
-		description: "Runs the forced iterative idea-refinement workflow",
-		handler: async (args, ctx) => {
+	/** Preflight checks plus the run lock, which also covers the dialogs that collect input. */
+	const withRunLock = (command: string, body: (args: string, ctx: ExtensionCommandContext) => Promise<void>) =>
+		async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
 			if (!ctx.hasUI) {
-				ctx.ui.notify("/idea-refine requires interactive mode.", "error");
+				ctx.ui.notify(`/${command} requires interactive mode.`, "error");
 				return;
 			}
-
 			if (!ctx.model) {
-				ctx.ui.notify("Select a model before running /idea-refine.", "error");
+				ctx.ui.notify(`Select a model before running /${command}.`, "error");
 				return;
 			}
-
 			if (!ctx.isIdle()) {
-				ctx.ui.notify("Wait for the current agent to finish before starting /idea-refine.", "warning");
+				ctx.ui.notify(`Wait for the current agent to finish before starting /${command}.`, "warning");
 				return;
 			}
-
 			if (runInProgress) {
 				ctx.ui.notify("An idea-refinement run is already in progress.", "warning");
 				return;
 			}
-
 			runInProgress = true;
-
-			let idea: string | undefined;
 			try {
-				idea = await collectIdea(args, ctx);
-			} catch (error) {
+				await body(args, ctx);
+			} finally {
 				runInProgress = false;
-				throw error;
 			}
+		};
+
+	pi.registerCommand("idea-refine", {
+		description: "Runs the forced iterative idea-refinement workflow",
+		handler: withRunLock("idea-refine", async (args, ctx) => {
+			const idea = await collectIdea(args, ctx);
 			if (!idea) {
-				runInProgress = false;
 				ctx.ui.notify("Run canceled: no idea was provided.", "info");
 				return;
 			}
-
-			let loops: number | undefined;
-			try {
-				loops = await collectLoopCount(ctx);
-			} catch (error) {
-				runInProgress = false;
-				throw error;
-			}
+			const loops = await collectLoopCount(ctx);
 			if (loops === undefined) {
-				runInProgress = false;
 				ctx.ui.notify("Run canceled before loop count was defined.", "info");
 				return;
 			}
 
-			const monitorState = createIdeaRefinementMonitorState();
-			let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-			let lastConsoleEventMessage: string | undefined;
-			let lastWorkingMessage: string | undefined;
-			let spinnerIndex = 0;
-
-			const setWorking = (message: string | undefined) => {
-				const limited = message && message.length > 120 ? `${message.slice(0, 117)}...` : message;
-				if (limited !== lastWorkingMessage) {
-					lastWorkingMessage = limited;
-					ctx.ui.setWorkingMessage?.(limited);
-				}
-			};
-
-			const renderMonitor = () => {
-				monitorState.elapsedMs = runtimeControl.getElapsedMs();
-				monitorState.isPaused = runtimeControl.isPaused();
-				monitorState.spinnerFrame = runtimeControl.isPaused() ? "⏸" : STATUS_SPINNER_FRAMES[spinnerIndex % STATUS_SPINNER_FRAMES.length];
-				const statusLine = buildIdeaRefinementStatusLine(monitorState);
-				ctx.ui.setStatus(STATUS_KEY, statusLine);
-				ctx.ui.setWidget(WIDGET_KEY, buildIdeaRefinementWidgetLines(monitorState));
-			};
-
-			const updateUiStatus = (message: string | undefined) => {
-				setIdeaRefinementMonitorDetail(monitorState, message);
-				const suffix = buildPauseResumeHelp(runtimeControl.isPaused());
-				setWorking(message ? `${message} • ${suffix}` : suffix);
-				renderMonitor();
-			};
-
-			const handleProgressEvent = (event: Parameters<typeof applyIdeaRefinementProgressEvent>[1]) => {
-				applyIdeaRefinementProgressEvent(monitorState, event);
-				if (shouldNotifyProgressEvent(event) && event.message !== lastConsoleEventMessage) {
-					lastConsoleEventMessage = event.message;
-					ctx.ui.notify(event.message, progressEventLevel(event));
-				}
-				renderMonitor();
-			};
-
-			runtimeControl.startRun();
-			lastWorkingMessage = undefined;
-			ctx.ui.setWorkingVisible?.(true);
-			ctx.ui.setWorkingMessage?.(`Initializing workflow monitor... • ${buildPauseResumeHelp(false)}`);
-			ctx.ui.notify(
-				`Starting /idea-refine with ${loops} loop(s). Shortcuts: ${PAUSE_SHORTCUT} pause/resume, ${STOP_SHORTCUT} stop.`,
-				"info",
-			);
-			renderMonitor();
-
-			heartbeatTimer = setInterval(() => {
-				spinnerIndex = (spinnerIndex + 1) % STATUS_SPINNER_FRAMES.length;
-				renderMonitor();
-				if (runtimeControl.isPaused()) {
-					setWorking(buildPauseResumeHelp(true));
-				}
-			}, HEARTBEAT_MS);
-
-			try {
-				const result = await deps.runIdeaRefinementWorkflow({
+			await runSession({
+				cwd: ctx.cwd,
+				requestedLoops: loops,
+				presenter: createPiPresenter(ctx),
+				runtimeControl,
+				validatorCheck: deps.runResponseValidatorCheck,
+				messages: {
+					starting: `Starting /idea-refine with ${loops} loop(s). Shortcuts: ${PAUSE_SHORTCUT} pause/resume, ${STOP_SHORTCUT} stop.`,
+					completed: (dir, score) => `Idea refinement completed: ${dir}${scoreSuffix(score)}`,
+					failed: (reason) => `Idea refinement workflow failed: ${reason}`,
+				},
+				execute: (hooks) => deps.runIdeaRefinementWorkflow({
 					cwd: ctx.cwd,
 					idea,
 					loops,
 					modelPattern: getCurrentModelPattern(ctx),
 					thinkingLevel: getCurrentThinkingLevel(pi),
-					onStatus: updateUiStatus,
-					onEvent: handleProgressEvent,
-					runtimeControl,
-				});
-
-				const responsePath = path.join(result.callDir, "RESPONSE.md");
-				const manifestPath = path.join(result.callDir, "run.json");
-				deps.runResponseValidatorCheck(responsePath, { manifestPath, cwd: ctx.cwd }).catch((err) => {
-					console.error("[idea-refinement] Validator check failed:", err);
-				});
-
-				renderMonitor();
-				const lastScoreSuffix = typeof result.latestScore === "number" ? ` • final score ${result.latestScore}/100` : "";
-				ctx.ui.notify(`Idea refinement completed: ${result.relativeCallDir}${lastScoreSuffix}`, "info");
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				if (monitorState.workflowStatus !== "failed") {
-					handleProgressEvent({
-						type: "workflow_failed",
-						relativeCallDir: monitorState.relativeCallDir ?? "",
-						requestedLoops: loops,
-						completedLoops: monitorState.completedLoops,
-						message: `Workflow failed: ${message}`,
-						isError: true,
-					});
-				}
-				renderMonitor();
-				ctx.ui.notify(`Idea refinement workflow failed: ${message}`, "error");
-			} finally {
-				runInProgress = false;
-				if (heartbeatTimer) {
-					clearInterval(heartbeatTimer);
-					heartbeatTimer = undefined;
-				}
-				runtimeControl.finishRun();
-				ctx.ui.setStatus(STATUS_KEY, undefined);
-				ctx.ui.setWidget(WIDGET_KEY, undefined);
-				ctx.ui.setWorkingMessage?.(undefined);
-				ctx.ui.setWorkingVisible?.(false);
-			}
-		},
+					...hooks,
+				}),
+			});
+		}),
 	});
 
 	pi.registerCommand("idea-refine-resume", {
 		description: "Resume a failed idea-refinement run from the last consistent loop using a failed call path or execution index (NN)",
-		handler: async (args, ctx) => {
-			if (!ctx.hasUI) {
-				ctx.ui.notify("/idea-refine-resume requires interactive mode.", "error");
-				return;
-			}
-			if (!ctx.model) {
-				ctx.ui.notify("Select a model before running /idea-refine-resume.", "error");
-				return;
-			}
-			if (!ctx.isIdle()) {
-				ctx.ui.notify("Wait for the current agent to finish before starting /idea-refine-resume.", "warning");
-				return;
-			}
-			if (runInProgress) {
-				ctx.ui.notify("An idea-refinement run is already in progress.", "warning");
-				return;
-			}
-
-			runInProgress = true;
-
+		handler: withRunLock("idea-refine-resume", async (args, ctx) => {
 			const sourceCallSpecifier = await collectResumeSourceSpecifier(args, ctx);
 			if (!sourceCallSpecifier) {
-				runInProgress = false;
 				ctx.ui.notify("Resume canceled: no failed run path or execution index was provided.", "info");
 				return;
 			}
 
-			let analysis;
+			let analysis: Awaited<ReturnType<typeof analyzeFailedRunForResume>>;
 			try {
 				analysis = await deps.analyzeFailedRunForResume(ctx.cwd, sourceCallSpecifier);
 			} catch (error) {
-				runInProgress = false;
 				ctx.ui.notify(`Resume analysis failed: ${error instanceof Error ? error.message : String(error)}`, "error");
 				return;
 			}
-
-			const analysisSummary = formatResumeAnalysisSummary(analysis);
 			ctx.ui.notify(`Resume analysis ready: ${analysis.sourceRelativeCallDir} • last consistent loop ${analysis.lastConsistentLoop} • ${analysis.failureCategory}`, "info");
 
 			const finalLoopCount = await collectResumeFinalLoopCount(
@@ -463,122 +348,37 @@ return function ideaRefinementExtension(pi: ExtensionAPI) {
 				Math.max(analysis.sourceManifest.requestedLoops, analysis.lastConsistentLoop),
 			);
 			if (finalLoopCount === undefined) {
-				runInProgress = false;
 				ctx.ui.notify("Resume canceled before the final loop target was defined.", "info");
 				return;
 			}
-
-			const workaroundInstructions = await collectResumeInstructions(ctx, analysisSummary);
+			const workaroundInstructions = await collectResumeInstructions(ctx, formatResumeAnalysisSummary(analysis));
 			if (!workaroundInstructions) {
-				runInProgress = false;
 				ctx.ui.notify("Resume canceled: workaround instructions were not provided.", "info");
 				return;
 			}
 
-			const monitorState = createIdeaRefinementMonitorState();
-			let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-			let lastConsoleEventMessage: string | undefined;
-			let lastWorkingMessage: string | undefined;
-			let spinnerIndex = 0;
-
-			const setWorking = (message: string | undefined) => {
-				const limited = message && message.length > 120 ? `${message.slice(0, 117)}...` : message;
-				if (limited !== lastWorkingMessage) {
-					lastWorkingMessage = limited;
-					ctx.ui.setWorkingMessage?.(limited);
-				}
-			};
-
-			const renderMonitor = () => {
-				monitorState.elapsedMs = runtimeControl.getElapsedMs();
-				monitorState.isPaused = runtimeControl.isPaused();
-				monitorState.spinnerFrame = runtimeControl.isPaused() ? "⏸" : STATUS_SPINNER_FRAMES[spinnerIndex % STATUS_SPINNER_FRAMES.length];
-				const statusLine = buildIdeaRefinementStatusLine(monitorState);
-				ctx.ui.setStatus(STATUS_KEY, statusLine);
-				ctx.ui.setWidget(WIDGET_KEY, buildIdeaRefinementWidgetLines(monitorState));
-			};
-
-			const updateUiStatus = (message: string | undefined) => {
-				setIdeaRefinementMonitorDetail(monitorState, message);
-				const suffix = buildPauseResumeHelp(runtimeControl.isPaused());
-				setWorking(message ? `${message} • ${suffix}` : suffix);
-				renderMonitor();
-			};
-
-			const handleProgressEvent = (event: Parameters<typeof applyIdeaRefinementProgressEvent>[1]) => {
-				applyIdeaRefinementProgressEvent(monitorState, event);
-				if (shouldNotifyProgressEvent(event) && event.message !== lastConsoleEventMessage) {
-					lastConsoleEventMessage = event.message;
-					ctx.ui.notify(event.message, progressEventLevel(event));
-				}
-				renderMonitor();
-			};
-
-			runtimeControl.startRun();
-			lastWorkingMessage = undefined;
-			ctx.ui.setWorkingVisible?.(true);
-			ctx.ui.setWorkingMessage?.(`Initializing resume workflow monitor... • ${buildPauseResumeHelp(false)}`);
-			ctx.ui.notify(
-				`Starting /idea-refine-resume from ${analysis.sourceRelativeCallDir} to loop ${finalLoopCount}. Shortcuts: ${PAUSE_SHORTCUT} pause/resume, ${STOP_SHORTCUT} stop.`,
-				"info",
-			);
-			renderMonitor();
-
-			heartbeatTimer = setInterval(() => {
-				spinnerIndex = (spinnerIndex + 1) % STATUS_SPINNER_FRAMES.length;
-				renderMonitor();
-				if (runtimeControl.isPaused()) setWorking(buildPauseResumeHelp(true));
-			}, HEARTBEAT_MS);
-
-			try {
-				const result = await deps.runIdeaRefinementResumeWorkflow({
+			await runSession({
+				cwd: ctx.cwd,
+				requestedLoops: finalLoopCount,
+				presenter: createPiPresenter(ctx),
+				runtimeControl,
+				validatorCheck: deps.runResponseValidatorCheck,
+				messages: {
+					starting: `Starting /idea-refine-resume from ${analysis.sourceRelativeCallDir} to loop ${finalLoopCount}. Shortcuts: ${PAUSE_SHORTCUT} pause/resume, ${STOP_SHORTCUT} stop.`,
+					completed: (dir, score) => `Idea refinement resume completed: ${dir}${scoreSuffix(score)}`,
+					failed: (reason) => `Idea refinement resume failed: ${reason}`,
+				},
+				execute: (hooks) => deps.runIdeaRefinementResumeWorkflow({
 					cwd: ctx.cwd,
 					sourceCallSpecifier,
 					finalLoopCount,
 					workaroundInstructions,
 					modelPattern: getCurrentModelPattern(ctx),
 					thinkingLevel: getCurrentThinkingLevel(pi),
-					onStatus: updateUiStatus,
-					onEvent: handleProgressEvent,
-					runtimeControl,
-				});
-
-				const responsePath = path.join(result.callDir, "RESPONSE.md");
-				const manifestPath = path.join(result.callDir, "run.json");
-				deps.runResponseValidatorCheck(responsePath, { manifestPath, cwd: ctx.cwd }).catch((err) => {
-					console.error("[idea-refinement] Validator check failed:", err);
-				});
-
-				renderMonitor();
-				const lastScoreSuffix = typeof result.latestScore === "number" ? ` • final score ${result.latestScore}/100` : "";
-				ctx.ui.notify(`Idea refinement resume completed: ${result.relativeCallDir}${lastScoreSuffix}`, "info");
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				if (monitorState.workflowStatus !== "failed") {
-					handleProgressEvent({
-						type: "workflow_failed",
-						relativeCallDir: monitorState.relativeCallDir ?? "",
-						requestedLoops: finalLoopCount,
-						completedLoops: monitorState.completedLoops,
-						message: `Resume workflow failed: ${message}`,
-						isError: true,
-					});
-				}
-				renderMonitor();
-				ctx.ui.notify(`Idea refinement resume failed: ${message}`, "error");
-			} finally {
-				runInProgress = false;
-				if (heartbeatTimer) {
-					clearInterval(heartbeatTimer);
-					heartbeatTimer = undefined;
-				}
-				runtimeControl.finishRun();
-				ctx.ui.setStatus(STATUS_KEY, undefined);
-				ctx.ui.setWidget(WIDGET_KEY, undefined);
-				ctx.ui.setWorkingMessage?.(undefined);
-				ctx.ui.setWorkingVisible?.(false);
-			}
-		},
+					...hooks,
+				}),
+			});
+		}),
 	});
 };
 }

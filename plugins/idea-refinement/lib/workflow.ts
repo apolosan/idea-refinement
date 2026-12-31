@@ -30,16 +30,18 @@ import {
 	REPORT_SYSTEM_PROMPT,
 	WORKFLOW_ASSUMPTIONS,
 } from "./prompts.ts";
-import { runPiStage, type UserPromptTransport } from "./runner.ts";
+import { runStage } from "./runner.ts";
 import type {
 	DirectivePolicy,
 	LoopManifestEntry,
 	PiStageStreamEvent,
 	ResumeSourceAnalysis,
 	StageExecutionResult,
+	StageInvocation,
 	StageName,
 	StageRecord,
 	StageUsage,
+	UserPromptTransport,
 	WorkflowManifest,
 	WorkflowProgressEvent,
 } from "./types.ts";
@@ -67,7 +69,7 @@ export interface WorkflowRunInput {
 	onEvent?: (event: WorkflowProgressEvent) => void;
 	runtimeControl?: WorkflowRuntimeControl;
 	/** T3 fix: Optional invocation override for testing. */
-	invocation?: { command: string; args?: string[] };
+	invocation?: StageInvocation;
 }
 
 export interface WorkflowRunResult {
@@ -87,7 +89,7 @@ export interface WorkflowResumeInput {
 	onStatus?: (message: string | undefined) => void;
 	onEvent?: (event: WorkflowProgressEvent) => void;
 	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: { command: string; args?: string[] };
+	invocation?: StageInvocation;
 }
 
 export interface WorkflowResumeResult extends WorkflowRunResult {
@@ -381,7 +383,7 @@ async function runManagedStage(options: {
 	timeoutMs?: number;
 	runtimeControl?: WorkflowRuntimeControl;
 	/** T3 fix: Optional invocation override for testing. */
-	invocation?: { command: string; args?: string[] };
+	invocation?: StageInvocation;
 }): Promise<StageExecutionResult> {
 	const {
 		cwd,
@@ -473,12 +475,12 @@ async function runManagedStage(options: {
 		// Omitting --thinking is not enough: pi falls back to the user's saved thinking level.
 		let result: StageExecutionResult;
 		try {
-			result = await runPiStage(stageOptions);
+			result = await runStage(stageOptions);
 		} catch (stageError) {
 			if (isReasoningFieldError(stageError) && effectiveThinkingLevel !== THINKING_OFF) {
 				markProviderRejectsReasoning(thinkingLevelControl);
 				onStatus?.(`⚠ Provider does not support thinking mode — retrying with --thinking off...`);
-				result = await runPiStage({ ...stageOptions, thinkingLevel: THINKING_OFF });
+				result = await runStage({ ...stageOptions, thinkingLevel: THINKING_OFF });
 			} else {
 				throw stageError;
 			}
@@ -532,7 +534,7 @@ async function runBootstrapStage(options: {
 	onStatus?: (message: string | undefined) => void;
 	onEvent?: (event: WorkflowProgressEvent) => void;
 	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: { command: string; args?: string[] };
+	invocation?: StageInvocation;
 	randomNumber: number;
 	policy: DirectivePolicy;
 	promptContext?: string;
@@ -646,7 +648,7 @@ async function runLoop(options: {
 	onStatus?: (message: string | undefined) => void;
 	onEvent?: (event: WorkflowProgressEvent) => void;
 	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: { command: string; args?: string[] };
+	invocation?: StageInvocation;
 	promptContext?: string;
 }): Promise<{ score?: number }> {
 	const { cwd, workspace, loopNumber, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;
@@ -977,7 +979,7 @@ async function runFinalStages(options: {
 	onStatus?: (message: string | undefined) => void;
 	onEvent?: (event: WorkflowProgressEvent) => void;
 	runtimeControl?: WorkflowRuntimeControl;
-	invocation?: { command: string; args?: string[] };
+	invocation?: StageInvocation;
 	promptContext?: string;
 }): Promise<void> {
 	const { cwd, workspace, loops, modelPattern, thinkingLevelControl, manifest, relativeCallDir, onStatus, onEvent, runtimeControl, invocation, promptContext } = options;

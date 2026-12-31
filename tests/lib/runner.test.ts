@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
+import { buildPiArgs } from "../../plugins/idea-refinement/lib/pi-backend.ts";
 import {
-	buildPiArgs,
-	runPiStage,
+	runStage,
 } from "../../plugins/idea-refinement/lib/runner.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
@@ -107,7 +107,7 @@ export async function run(): Promise<void> {
 
 		const progressMessages: string[] = [];
 		const streamEvents: string[] = [];
-		const stagePromise = runPiStage({
+		const stagePromise = runStage({
 			cwd: dir,
 			systemPrompt: "system",
 			userPrompt: "user",
@@ -139,14 +139,14 @@ export async function run(): Promise<void> {
 		assert.doesNotMatch(persistedLog, /x{1000}/);
 		assert.match(await fs.readFile(stderrPath, "utf8"), /partial stderr/);
 	});
-	console.log("✓ runPiStage transmits logs incrementally and reports progress");
+	console.log("✓ runStage transmits logs incrementally and reports progress");
 
 	await withTempDir(async (dir) => {
 		const scriptCapturePath = path.join(dir, "argv-capture.json");
 		const scriptPath = await createArgvCaptureScript(dir, scriptCapturePath);
 		const sentinel = "SENTINEL_PROMPT_ARGV_BASELINE";
 
-		const result = await runPiStage({
+		const result = await runStage({
 			cwd: dir,
 			systemPrompt: "system",
 			userPrompt: sentinel,
@@ -164,14 +164,14 @@ export async function run(): Promise<void> {
 		assert.equal(countOccurrences(capture.argv, sentinel), 1);
 		assert.equal(capture.stdin, "");
 	});
-	console.log("✓ runPiStage captures a stable spawned-argv baseline for raw userPrompt transport");
+	console.log("✓ runStage captures a stable spawned-argv baseline for raw userPrompt transport");
 
 	await withTempDir(async (dir) => {
 		const scriptCapturePath = path.join(dir, "argv-capture-stdin.json");
 		const scriptPath = await createArgvCaptureScript(dir, scriptCapturePath);
 		const sentinel = "SENTINEL_PROMPT_STDIN_PILOT";
 
-		const result = await runPiStage({
+		const result = await runStage({
 			cwd: dir,
 			systemPrompt: "system",
 			userPrompt: sentinel,
@@ -190,7 +190,7 @@ export async function run(): Promise<void> {
 		assert.equal(countOccurrences(capture.argv, sentinel), 0);
 		assert.equal(capture.stdin, sentinel);
 	});
-	console.log("✓ runPiStage stdin pilot removes raw userPrompt from spawned argv");
+	console.log("✓ runStage stdin pilot removes raw userPrompt from spawned argv");
 
 	// Early success capture should terminate a looping subprocess after a valid assistant payload appears.
 	await withTempDir(async (dir) => {
@@ -212,7 +212,7 @@ export async function run(): Promise<void> {
 		);
 
 		const start = Date.now();
-		const result = await runPiStage({
+		const result = await runStage({
 			cwd: dir,
 			systemPrompt: "system",
 			userPrompt: "user",
@@ -228,7 +228,7 @@ export async function run(): Promise<void> {
 		const elapsed = Date.now() - start;
 		assert.equal(result.text.trim(), "VALID PAYLOAD");
 		assert.ok(elapsed < 2000, `Expected early termination before long loop, got ${elapsed}ms`);
-		console.log("✓ runPiStage terminates early when valid output is captured");
+		console.log("✓ runStage terminates early when valid output is captured");
 	});
 
 	// Loop-protection should abort stages that keep producing assistant responses without terminating.
@@ -254,7 +254,7 @@ export async function run(): Promise<void> {
 
 		await assert.rejects(
 			async () => {
-				await runPiStage({
+				await runStage({
 					cwd: dir,
 					systemPrompt: "system",
 					userPrompt: "user",
@@ -270,7 +270,7 @@ export async function run(): Promise<void> {
 			},
 			/possible subprocess loop/i,
 		);
-		console.log("✓ runPiStage aborts explicit assistant-response loops");
+		console.log("✓ runStage aborts explicit assistant-response loops");
 	});
 
 	// Assistant turns that request/complete tools are legitimate progress and should not count
@@ -294,7 +294,7 @@ export async function run(): Promise<void> {
 			"utf8",
 		);
 
-		const result = await runPiStage({
+		const result = await runStage({
 			cwd: dir,
 			systemPrompt: "system",
 			userPrompt: "user",
@@ -310,7 +310,7 @@ export async function run(): Promise<void> {
 
 		assert.equal(result.text.trim(), "FINAL PAYLOAD");
 		assert.equal(result.stopReason, "stop");
-		console.log("✓ runPiStage allows multi-turn tool-use progress without false loop abort");
+		console.log("✓ runStage allows multi-turn tool-use progress without false loop abort");
 	});
 
 	// Test inactivity timeout mechanism
@@ -327,7 +327,7 @@ export async function run(): Promise<void> {
 
 		const start = Date.now();
 		try {
-			await runPiStage({
+			await runStage({
 				cwd: dir,
 				systemPrompt: "system",
 				userPrompt: "user",
@@ -362,7 +362,7 @@ export async function run(): Promise<void> {
 			"utf8",
 		);
 
-		const result = await runPiStage({
+		const result = await runStage({
 			cwd: dir,
 			systemPrompt: "system",
 			userPrompt: "user",
@@ -400,7 +400,7 @@ export async function run(): Promise<void> {
 
 		await assert.rejects(
 			async () => {
-				await runPiStage({
+				await runStage({
 					cwd: dir,
 					systemPrompt: "system",
 					userPrompt: "user",
@@ -429,7 +429,7 @@ export async function run(): Promise<void> {
 			sigintBefore,
 			`SIGINT listener count must return to baseline (${sigintBefore}) after a failing stage; got ${process.listenerCount("SIGINT")}`,
 		);
-		console.log("✓ runPiStage cleans up signal listeners even on synchronous subprocess failure");
+		console.log("✓ runStage cleans up signal listeners even on synchronous subprocess failure");
 	});
 
 	// F-04 fix: running the stage N times in sequence must not accumulate signal listeners.
@@ -447,7 +447,7 @@ export async function run(): Promise<void> {
 		const sigintBefore = process.listenerCount("SIGINT");
 
 		for (let i = 0; i < 5; i += 1) {
-			await runPiStage({
+			await runStage({
 				cwd: dir,
 				systemPrompt: "system",
 				userPrompt: "user",
@@ -471,6 +471,6 @@ export async function run(): Promise<void> {
 			sigintBefore,
 			`SIGINT listeners must not accumulate over 5 sequential runs; was ${sigintBefore}, now ${process.listenerCount("SIGINT")}`,
 		);
-		console.log("✓ runPiStage does not accumulate signal listeners across sequential runs");
+		console.log("✓ runStage does not accumulate signal listeners across sequential runs");
 	});
 }

@@ -16,7 +16,7 @@ async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 /**
  * Creates a fake "pi" script that reads the system prompt from args
  * and outputs structured responses with marked sections.
- * The standard args from buildPiArgs are appended automatically by runPiStage.
+ * The standard args from buildPiArgs are appended automatically by runStage.
  */
 async function createFakePiScript(dir: string): Promise<{ command: string; args: string[] }> {
 	const scriptPath = path.join(dir, "fake-pi.mjs");
@@ -82,7 +82,7 @@ async function createFakePiScript(dir: string): Promise<{ command: string; args:
 	].join("\n");
 
 	await fs.writeFile(scriptPath, scriptContent, "utf-8");
-	// Only provide command and base args (script path). Standard args are appended by runPiStage.
+	// Only provide command and base args (script path). Standard args are appended by runStage.
 	return { command: process.execPath, args: [scriptPath] };
 }
 

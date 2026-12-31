@@ -44,6 +44,31 @@ export interface StageExecutionResult {
 	usage: StageUsage;
 }
 
+export type UserPromptTransport = "argv" | "stdin";
+
+export interface StageRequest {
+	tempPromptPath: string;
+	userPrompt: string;
+	model?: string;
+	thinkingLevel?: string;
+	userPromptTransport?: UserPromptTransport;
+}
+
+/** Strategy: everything the stage runner needs to know about one agent CLI. */
+export interface StageBackend {
+	buildArgs(request: StageRequest): string[];
+	resolveInvocation(args: string[]): { command: string; args: string[] };
+	keepLogLine(line: string): boolean;
+	/** One translator per stage: it may keep state. Output uses Pi's JSON event vocabulary. */
+	createTranslator(): (event: Record<string, unknown>) => Record<string, unknown>[];
+}
+
+export interface StageInvocation {
+	command?: string;
+	args?: string[];
+	backend?: StageBackend;
+}
+
 export type PiStageStreamEvent =
 	| { type: "thinking_start" }
 	| { type: "thinking_delta"; delta: string }

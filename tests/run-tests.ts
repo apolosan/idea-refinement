@@ -21,6 +21,8 @@ import { run as runValidatorCheckConcurrencyTests } from "./lib/validator-check-
 import { run as runTempDirPermissionsTests } from "./lib/temp-dir-permissions.test.ts";
 import { run as runWorkflowTests } from "./lib/workflow.test.ts";
 import { run as runWorkflowRuntimeControlTests } from "./lib/workflow-runtime-control.test.ts";
+import { run as runRunSessionTests } from "./lib/run-session.test.ts";
+import { run as runRunLockTests } from "./lib/run-lock.test.ts";
 import { run as runThinkingLevelTests } from "./lib/thinking-level.test.ts";
 
 async function run(): Promise<void> {
@@ -48,15 +50,21 @@ async function run(): Promise<void> {
 		{ name: "temp-dir-permissions", run: runTempDirPermissionsTests },
 		{ name: "workflow", run: runWorkflowTests },
 		{ name: "workflow-runtime-control", run: runWorkflowRuntimeControlTests },
+		{ name: "run-session", run: runRunSessionTests },
+		{ name: "run-lock", run: runRunLockTests },
 		{ name: "thinking-level", run: runThinkingLevelTests },
 	];
 
+	const only = process.argv.slice(2);
+	const selected = only.length > 0 ? suites.filter((suite) => only.includes(suite.name)) : suites;
 	let passed = 0;
 	let failed = 0;
 
-	for (const suite of suites) {
+	for (const suite of selected) {
+		const startedAt = Date.now();
 		try {
 			await suite.run();
+			console.log(`[${suite.name}] ${Date.now() - startedAt}ms`);
 			passed++;
 		} catch (error) {
 			failed++;
@@ -66,7 +74,7 @@ async function run(): Promise<void> {
 	}
 
 	console.log(`\n========================================`);
-	console.log(`Suites: ${passed} passed, ${failed} failed out of ${suites.length} total`);
+	console.log(`Suites: ${passed} passed, ${failed} failed out of ${selected.length} total`);
 	console.log(`========================================`);
 
 	if (failed > 0) {

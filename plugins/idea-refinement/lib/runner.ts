@@ -4,35 +4,12 @@ import { promises as fsp } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { fileURLToPath } from "node:url";
 import { PROTECTED_ROOTS_ENV } from "./path-guards.ts";
-import type { PiStageStreamEvent, StageExecutionResult, StageUsage } from "./types.ts";
+import { piBackend } from "./pi-backend.ts";
+import type { PiStageStreamEvent, StageExecutionResult, StageInvocation, StageUsage, UserPromptTransport } from "./types.ts";
 import { normalizeMarkdown } from "./io.ts";
 import type { ControlledStageProcessHandle, WorkflowRuntimeControl } from "./workflow-runtime-control.ts";
 const STDERR_TAIL_LIMIT = 32_768;
-
-/**
- * Resolves the guard extension path dynamically to avoid ESM/CommonJS issues
- * at module initialization time.
- */
-function resolveGuardExtensionPath(): string {
-	// Resolve from the package directory (works when installed as npm package)
-	const __dirname = path.dirname(fileURLToPath(import.meta.url));
-	const packageGuardPath = path.resolve(__dirname, "..", "..", "..", "artifact-guard.ts");
-	if (fs.existsSync(packageGuardPath)) {
-		return packageGuardPath;
-	}
-
-	// Fallback: try cwd for local development / backward compatibility
-	const cwdPath = path.resolve(process.cwd(), "artifact-guard.ts");
-	if (fs.existsSync(cwdPath)) {
-		return cwdPath;
-	}
-
-	return packageGuardPath;
-}
-
-const GUARD_EXTENSION_PATH = resolveGuardExtensionPath();
 
 interface AssistantMessageSummary {
 	text?: string;
@@ -116,52 +93,6 @@ async function writeTempSystemPrompt(systemPrompt: string): Promise<{ dir: strin
 	return { dir: tempDir, filePath };
 }
 
-export type UserPromptTransport = "argv" | "stdin";
-
-const STDIN_USER_PROMPT_PREAMBLE = "Use the piped stdin content as the primary user prompt.";
-
-export function buildPiArgs(options: {
-	tempPromptPath: string;
-	userPrompt: string;
-	model?: string;
-	thinkingLevel?: string;
-	userPromptTransport?: UserPromptTransport;
-}): string[] {
-	const { tempPromptPath, userPrompt, model, thinkingLevel, userPromptTransport = "argv" } = options;
-	const args = [
-		"--mode",
-		"json",
-		"-p",
-		"--no-session",
-		"--no-extensions",
-		"--extension",
-		GUARD_EXTENSION_PATH,
-		"--append-system-prompt",
-		tempPromptPath,
-	];
-	if (model) args.push("--model", model);
-	if (thinkingLevel) args.push("--thinking", thinkingLevel);
-	args.push(userPromptTransport === "stdin" ? STDIN_USER_PROMPT_PREAMBLE : userPrompt);
-	return args;
-}
-
-function getPiInvocation(args: string[]): { command: string; args: string[] } {
-	const currentScript = process.argv[1];
-	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
-	if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
-		// C5 fix: propagate process.execArgv (e.g. --experimental-strip-types) to subprocess
-		return { command: process.execPath, args: [...process.execArgv, currentScript, ...args] };
-	}
-
-	const execName = path.basename(process.execPath).toLowerCase();
-	const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
-	if (!isGenericRuntime) {
-		return { command: process.execPath, args };
-	}
-
-	return { command: "pi", args };
-}
-
 function appendTail(current: string, next: string, maxChars: number): string {
 	if (next.length >= maxChars) {
 		return next.slice(-maxChars);
@@ -185,16 +116,6 @@ function isPiEvent(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).type === "string";
 }
 
-// O6 fix: Remove "error" from stdout filter — errors come via stderr
-const KEEP_RE = /"type":"(?:session|agent_start|turn_start|turn_end|message_start|message_end|tool_execution_start|tool_execution_end)"/
-
-function shouldPersistStdoutLogLine(line: string): boolean {
-	if (line.length === 0) return false;
-	if (line.includes('"type":"message_update"')) return false;
-	return KEEP_RE.test(line);
-}
-
-
 async function finalizeWriteStream(stream: fs.WriteStream): Promise<void> {
 	if (stream.writableFinished || stream.destroyed) {
 		return;
@@ -215,7 +136,7 @@ async function finalizeWriteStream(stream: fs.WriteStream): Promise<void> {
 	});
 }
 
-export interface RunPiStageOptions {
+export interface RunStageOptions {
 	cwd: string;
 	model?: string;
 	thinkingLevel?: string;
@@ -249,19 +170,11 @@ export interface RunPiStageOptions {
 	 */
 	timeoutMs?: number;
 	runtimeControl?: WorkflowRuntimeControl;
-	/**
-	 * Override the subprocess invocation.
-	 * `command`: the executable to run.
-	 * `args`: base args prepended to the standard buildPiArgs output.
-	 * Standard args (--append-system-prompt, --model, user prompt, etc.) are always appended.
-	 */
-	invocation?: {
-		command: string;
-		args?: string[];
-	};
+	/** Backend and optional command override; its args are prepended to the ones the backend builds. */
+	invocation?: StageInvocation;
 }
 
-export async function runPiStage(options: RunPiStageOptions): Promise<StageExecutionResult> {
+export async function runStage(options: RunStageOptions): Promise<StageExecutionResult> {
 	const {
 		cwd,
 		model,
@@ -280,6 +193,7 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 	// Inactivity timeout only. Reset on meaningful subprocess progress.
 	const timeoutMs = options.timeoutMs ?? 5 * 60 * 1000;
 	const maxAssistantMessages = options.maxAssistantMessages ?? 8;
+	const backend = options.invocation?.backend ?? piBackend;
 	const usage = zeroUsage();
 	let lastAssistant: AssistantMessageSummary = {};
 	let stderrTail = "";
@@ -306,7 +220,7 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 	emitProgress("Waiting for agent response...", true);
 
 	try {
-		const args = buildPiArgs({
+		const args = backend.buildArgs({
 			tempPromptPath: tempPrompt.filePath,
 			userPrompt,
 			model,
@@ -314,9 +228,9 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 			userPromptTransport,
 		});
 
-		const invocation = options.invocation
+		const invocation = options.invocation?.command
 			? { command: options.invocation.command, args: [...(options.invocation.args ?? []), ...args] }
-			: getPiInvocation(args);
+			: backend.resolveInvocation(args);
 
 		runtimeControl?.ensureNotStopped();
 
@@ -443,16 +357,22 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 			let buffer = "";
 
 			const writeStdoutLogLine = (line: string) => {
-				if (!shouldPersistStdoutLogLine(line)) return;
+				if (line.length === 0 || !backend.keepLogLine(line)) return;
 				stdoutLogStream.write(`${line}\n`);
 			};
+
+			const translate = backend.createTranslator();
 
 			const processLine = (line: string) => {
 				if (line.length === 0) return;
 
 				resetInactivityTimer();
-				const parsed = safeParseJson(line);
-				if (!isPiEvent(parsed)) return;
+				const raw = safeParseJson(line);
+				if (!isPiEvent(raw)) return;
+				for (const event of translate(raw)) processEvent(event);
+			};
+
+			const processEvent = (parsed: Record<string, unknown>) => {
 				if (earlySuccessCaptured || loopingError) return;
 
 				if (parsed.type === "tool_execution_start") {
@@ -595,7 +515,7 @@ export async function runPiStage(options: RunPiStageOptions): Promise<StageExecu
 		const isFailure = exitCode !== 0 || lastAssistant.stopReason === "error" || lastAssistant.stopReason === "aborted";
 
 		if (isFailure) {
-			const reason = lastAssistant.errorMessage || stderrTail.trim() || `pi subprocess failed with exit code ${exitCode}`;
+			const reason = lastAssistant.errorMessage || stderrTail.trim() || `agent subprocess failed with exit code ${exitCode}`;
 			throw new Error(reason);
 		}
 
