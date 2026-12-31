@@ -50,6 +50,7 @@
     "release:check": "npm run typecheck && npm run test:ci && npm audit --audit-level=high && npm pack --dry-run --json"
   },
   "devDependencies": {
+    "@mariozechner/pi-coding-agent": "npm:@earendil-works/pi-coding-agent@^1.12.0",
     "@types/node": "^22.0.0",
     "typescript": "^6.0.3"
   }
