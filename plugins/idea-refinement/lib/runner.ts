@@ -118,6 +118,17 @@ function isPiEvent(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).type === "string";
 }
 
+/** Same file and shape the Pi guard writes, for backends whose own CLI enforces the read-only rules. */
+async function recordDenial(cwd: string, root: string | undefined, denial: Record<string, unknown>): Promise<void> {
+	if (!root) return;
+	const entry = { timestamp: new Date().toISOString(), decision: "blocked", toolName: denial.toolName, cwd, reason: "denied by the agent CLI", input: denial.input };
+	try {
+		await fsp.appendFile(path.join(root, "logs", "guard-denials.jsonl"), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+	} catch (error) {
+		console.error("[idea-refinement] failed to persist guard denial audit record:", error);
+	}
+}
+
 async function finalizeWriteStream(stream: fs.WriteStream): Promise<void> {
 	if (stream.writableFinished || stream.destroyed) {
 		return;
@@ -398,6 +409,11 @@ export async function runStage(options: RunStageOptions): Promise<StageExecution
 					const isError = parsed.isError === true;
 					emitProgress(isError ? t.progress.toolFailed(toolName) : t.progress.toolDone(toolName));
 					emitEvent({ type: "tool_execution_end", toolName, isError });
+					return;
+				}
+
+				if (parsed.type === "permission_denied") {
+					void recordDenial(cwd, protectedRoots[0], parsed);
 					return;
 				}
 

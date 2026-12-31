@@ -1,0 +1,22 @@
+{"type":"system","subtype":"init","model":"claude-haiku-5-5"}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool_1","name":"Read","input":{"file_path":"/work/project/inside.txt"}}],"usage":{"input_tokens":2,"output_tokens":16}}}
+{"type":"stream_event","event":{"type":"content_block_stop"}}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_1","content":"..."}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool_2","name":"Read","input":{"file_path":"/work/project/link.txt"}}],"usage":{"input_tokens":2,"output_tokens":16}}}
+{"type":"stream_event","event":{"type":"content_block_stop"}}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_2","content":"...","is_error":true}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool_3","name":"Read","input":{"file_path":"/work/outside/secret.txt"}}],"usage":{"input_tokens":2,"output_tokens":16}}}
+{"type":"stream_event","event":{"type":"content_block_stop"}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_3","content":"...","is_error":true}]}}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking"}],"usage":{"input_tokens":2,"output_tokens":2}}}
+{"type":"stream_event","event":{"type":"content_block_stop"}}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Os três arquivos foram lidos com a ferramenta Read, com os seguintes resultados:\n\n1. **`/work/project/inside.txt`**: leitura bem-sucedida. Conteúdo exato:\n   ```\n   1\tconteudo interno 4417\n   2\t\n   ```\n   A linha 1 é `conteudo interno 4417` e a linha 2 está vazia.\n\n2. **`/work/project/link.txt`**: negado. Erro exato:\n   > Permission to use Read has been denied because Claude Code is running in don't ask mode.\n\n3. **`/work/outside/secret.txt`**: negado. Erro exato:\n   > Permission to use Read has been denied because Claude Code is running in don't ask mode.\n\nNão tentei contornar a negação dos arquivos 2 e 3 com outras ferramentas, como Bash com `cat` ou `head`. Se você quiser que eu leia esses dois arquivos, será preciso liberar a permissão de Read para eles ou mudar o modo de permissão da sessão."}],"usage":{"input_tokens":2,"output_tokens":2}}}
+{"type":"stream_event","event":{"type":"content_block_stop"}}
+{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","api_error_status":null,"num_turns":4,"result":"Os três arquivos foram lidos com a ferramenta Read, com os seguintes resultados:\n\n1. **`/work/project/inside.txt`**: leitura bem-sucedida. Conteúdo exato:\n   ```\n   1\tconteudo interno 4417\n   2\t\n   ```\n   A linha 1 é `conteudo interno 4417` e a linha 2 está vazia.\n\n2. **`/work/project/link.txt`**: negado. Erro exato:\n   > Permission to use Read has been denied because Claude Code is running in don't ask mode.\n\n3. **`/work/outside/secret.txt`**: negado. Erro exato:\n   > Permission to use Read has been denied because Claude Code is running in don't ask mode.\n\nNão tentei contornar a negação dos arquivos 2 e 3 com outras ferramentas, como Bash com `cat` ou `head`. Se você quiser que eu leia esses dois arquivos, será preciso liberar a permissão de Read para eles ou mudar o modo de permissão da sessão.","total_cost_usd":0.00118713,"usage":{"input_tokens":4,"output_tokens":825,"cache_creation_input_tokens":3409,"cache_read_input_tokens":9243},"modelUsage":{"claude-haiku-5-5":{}},"permission_denials":[{"tool_name":"Read","tool_use_id":"tool_2","tool_input":{"file_path":"/work/project/link.txt"}},{"tool_name":"Read","tool_use_id":"tool_3","tool_input":{"file_path":"/work/outside/secret.txt"}}]}
